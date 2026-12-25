@@ -23,6 +23,7 @@ import {
   type MemoryIndexMeta,
 } from "./manager-reindex-state.js";
 import { MEMORY_INDEX_META_KEY } from "./manager-retrieval-read.js";
+import { publishSessionCheckpoints, SessionCheckpoints } from "./manager-session-checkpoint.js";
 import { readMemoryShadowIdentity } from "./manager-shadow-task.js";
 import { MemoryManagerSourceSyncOps } from "./manager-source-sync-ops.js";
 import type {
@@ -147,6 +148,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           completedSessionFiles: new Set(),
           changedSessionFiles: new Set(),
           changedSessionTargets: new Map(),
+          sessionCheckpoints: new SessionCheckpoints(),
           yielded: false,
         },
       });
@@ -275,6 +277,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         });
       });
 
+      publishSessionCheckpoints(dbPath, state.progress.sessionCheckpoints);
       this.resetVectorState(rebuilt.vectorIndexComplete);
       this.fts.available = shadow.fts.available;
       this.fts.loadError = shadow.fts.loadError;

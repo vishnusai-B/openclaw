@@ -155,6 +155,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     };
   }
 
+  protected sessionCheckpointSettings(entry: SessionTranscriptCorpusEntry): string {
+    const { updatedAtMs: _updatedAtMs, ...options } = this.buildSessionEntryOptions(entry);
+    const provider = this.syncProviderGeneration?.provider;
+    return JSON.stringify([
+      options,
+      this.settings.chunking,
+      provider && [provider.id, provider.model, provider.maxInputTokens],
+    ]);
+  }
+
   protected ensureSessionListener() {
     this.scheduleSessionIndexPass();
     if (!this.sources.has("sessions") || this.sessionUnsubscribe) {

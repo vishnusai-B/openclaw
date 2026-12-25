@@ -1,6 +1,7 @@
 import type { SessionEntryRenderedPage } from "../../../packages/memory-host-sdk/src/host/session-entry-render.js";
 import type {
   BuildSessionEntryOptions,
+  SessionEntryResume,
   SessionEntrySummary,
 } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import type { SessionResetRecallCutoff } from "../../../packages/memory-host-sdk/src/host/session-reset-recall.js";
@@ -224,6 +225,7 @@ export type SessionEntriesWorkerInput = {
     pages: boolean;
     messages: boolean;
     prefixLineCount?: number;
+    resume?: SessionEntryResume;
   }[];
 };
 

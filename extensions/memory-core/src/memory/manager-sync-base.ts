@@ -39,6 +39,10 @@ import {
   type MemoryIndexMeta,
   type MemoryIndexProviderIdentity,
 } from "./manager-reindex-state.js";
+import {
+  publishedSessionCheckpoints,
+  type SessionCheckpoints,
+} from "./manager-session-checkpoint.js";
 import { MemoryBackgroundRebuildInterruptedError } from "./manager-sync-control.js";
 import { MemorySyncOutcomeLedger } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
@@ -98,6 +102,7 @@ export type MemoryReindexProgress = {
   changedSessionFiles: Set<string>;
   changedSessionTargets: Map<string, MemorySessionSyncTarget>;
   corpusEntries?: readonly SessionTranscriptCorpusEntry[];
+  sessionCheckpoints: SessionCheckpoints;
   yielded: boolean;
 };
 
@@ -242,6 +247,12 @@ export abstract class MemoryManagerSyncBase {
     return sync;
   }
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
+
+  protected sessionCheckpoints(): SessionCheckpoints {
+    return this.database.isShadow && this.reindexProgress
+      ? this.reindexProgress.sessionCheckpoints
+      : publishedSessionCheckpoints(resolveUserPath(this.settings.store.databasePath));
+  }
 
   protected shouldYieldSessionIndexing(): boolean {
     this.cliSignal?.throwIfAborted();

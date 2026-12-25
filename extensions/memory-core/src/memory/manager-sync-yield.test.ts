@@ -52,6 +52,7 @@ function createDb(): DatabaseSync {
 class SessionSyncYieldHarness extends MemorySyncTestHarness {
   protected readonly cfg = {} as OpenClawConfig;
   protected readonly settings = {
+    store: { databasePath: path.join(os.tmpdir(), "openclaw-session-sync-yield.sqlite") },
     sync: { sessions: { deltaBytes: 100_000, deltaMessages: 50, postCompactionForce: true } },
   } as ResolvedMemorySearchConfig;
   protected publishedDatabase: MemoryIndexDatabase;
