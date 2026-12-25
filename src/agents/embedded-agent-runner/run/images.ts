@@ -905,7 +905,13 @@ export async function materializeProviderContext(
     },
     owner
       ? (budget) => {
-          insertions = projectReadAudio(params.context, owner, budget, params.inputTransforms);
+          insertions = projectReadAudio(
+            params.context,
+            owner,
+            budget,
+            params.inputTransforms,
+            params.preserveAudioHistory,
+          );
         }
       : undefined,
   );

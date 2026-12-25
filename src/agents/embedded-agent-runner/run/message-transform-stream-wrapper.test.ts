@@ -273,37 +273,56 @@ describe("direct provider context handoff", () => {
   });
 
   it("prioritizes current human audio and requested reads over older recordings", async () => {
-    const { createReadAudioReceiver } = await import("../../read-audio.js");
+    const { createReadAudioReceiver, fitsReadAudioTurn } = await import("../../read-audio.js");
     const { signal } = new AbortController();
     const wav = Buffer.from(
       "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
       "hex",
     );
     const readFile = vi.fn(async () => wav);
+    const media = (sizeBytes: number): MediaFact[] => [
+      { nativeAudio: true, contentType: "audio/wav", path: "/workspace/clip.wav", sizeBytes },
+    ];
     const user = (sizeBytes: number) => ({
       role: "user" as const,
       timestamp: 1,
       content: "",
-      __openclaw: {
-        media: [
-          { nativeAudio: true, contentType: "audio/wav", path: "/workspace/clip.wav", sizeBytes },
-        ],
-      },
+      __openclaw: { media: media(sizeBytes) },
     });
     const persistent = new AbortController().signal;
     const pinned = expectDefined(
       createReadAudioReceiver(persistent, true, "pending"),
       "persistent reader",
     );
-    await materializeProviderContext({
-      context: { messages: [user(wav.length), user(wav.length)] },
-      workspaceDir: "/workspace",
-      sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
-      readAudioOwner: persistent,
-      supportsNativeAudio: true,
-      preserveAudioHistory: true,
-    });
+    const resume = (messages: Parameters<StreamFn>[1]["messages"]) =>
+      materializeProviderContext({
+        context: { messages },
+        workspaceDir: "/workspace",
+        sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+        readAudioOwner: persistent,
+        supportsNativeAudio: true,
+        preserveAudioHistory: true,
+      });
+    const history = [user(wav.length), user(wav.length)];
+    await resume(history);
     expect(pinned.remainingBytes?.()).toBe(MAX_AUDIO_BYTES - 2 * wav.length);
+    const pending = pinned({ data: wav, mimeType: "audio/wav" });
+    const limit = MAX_AUDIO_BYTES - 3 * wav.length;
+    expect(fitsReadAudioTurn(persistent, media(limit))).toBe(true);
+    expect(fitsReadAudioTurn(persistent, media(limit + 1))).toBe(false);
+    const delayed = {
+      role: "toolResult" as const,
+      toolName: "code_mode",
+      toolCallId: "waiting",
+      content: [pending],
+      timestamp: 3,
+      isError: true,
+    };
+    await resume(history);
+    expect(pinned.remainingBytes?.()).toBe(limit);
+    await resume([...history, delayed]);
+    expect(pinned.remainingBytes?.()).toBe(MAX_AUDIO_BYTES - 2 * wav.length);
+    expect((await resume([{ ...delayed, isError: false }])).messages).toHaveLength(1);
     const capture = expectDefined(createReadAudioReceiver(signal, true, true), "audio receiver");
     const block = capture({ data: wav, mimeType: "audio/wav", path: "private.wav" });
     const context = {
