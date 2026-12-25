@@ -1,5 +1,5 @@
-# UNRUN draft. Copy only after explicit authorization to the new orphan branch.
-name: OpenClaw 232628 synthetic real-Gateway proof
+# UNRUN corrective Docker draft. Same previously approved proof branch; one exact predecessor.
+name: OpenClaw 232628 synthetic real-Gateway Docker proof
 on:
   push:
     branches: [proof/openclaw-232628-real-gateway]
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   proof:
-    if: github.repository == 'vishnusai-B/openclaw' && github.ref == 'refs/heads/proof/openclaw-232628-real-gateway' && github.event_name == 'push' && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.run_attempt == 1
+    if: github.repository == 'vishnusai-B/openclaw' && github.ref == 'refs/heads/proof/openclaw-232628-real-gateway' && github.event_name == 'push' && github.event.created == false && github.event.before == '926d014029747328bf00a2eb8e7cbe9b7d6f8672' && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -30,7 +30,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: proof-input
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
           submodules: false
           lfs: false
@@ -63,6 +63,7 @@ jobs:
           test "$(git -C "$source" rev-parse HEAD)" = "$EXPECTED_REVISION"
           expected_tree="$(printf '%s\n' '.github/workflows/openclaw-232628-real-gateway-proof.yml' 'openclaw-private-real-gateway-proof-f98268b8-v4.patch')"
           test "$(git -C "$GITHUB_WORKSPACE/proof-input" ls-tree -r --name-only HEAD)" = "$expected_tree"
+          test "$(git -C "$GITHUB_WORKSPACE/proof-input" rev-parse HEAD^)" = 926d014029747328bf00a2eb8e7cbe9b7d6f8672
           test "$(sha256sum "$fixture" | cut -d' ' -f1)" = 4d599fe070e7520ae0a34879b2ccb522ae0f5993560d013366372eab3a07a97a
           cd "$source"
           test "$(sha256sum ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts | cut -d' ' -f1)" = 403ddd0d4f688e89694cb40c544962a16fd14bf7d2e6f6073d25c3ef2063cbe2
@@ -80,14 +81,11 @@ jobs:
           free_kib() { df -Pk "$source" | awk 'NR==2 {print $4}'; }
           echo "Available disk KiB before staging: $(free_kib)"
           test "$(free_kib)" -ge 10485760
-          # Runner apt's signed public packages only. Do not execute source with sudo.
-          if ! command -v bwrap >/dev/null; then
-            sudo -n apt-get -qq update >/dev/null 2>&1 || { echo 'Runner isolation package index unavailable'; exit 1; }
-            sudo -n apt-get -qq install -y --no-install-recommends bubblewrap >/dev/null 2>&1 || { echo 'Runner isolation tool unavailable'; exit 1; }
-          fi
-          bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \
-            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
-            --proc /proc --dev /dev --tmpfs /tmp -- /usr/bin/true >/dev/null 2>&1 || { echo 'Non-root runner isolation unavailable; refusing proof'; exit 1; }
+          # Standard hosted Ubuntu x64 includes Docker. No sudo, alternate
+          # namespace tooling, or daemon policy changes.
+          test -x /usr/bin/docker
+          test -S /var/run/docker.sock
+          test "$(uname -m)" = x86_64
           node_bin="$(dirname "$(command -v node)")"
           node_root="$(dirname "$node_bin")"
           test "$(node --version)" = v24.24.0
@@ -160,7 +158,7 @@ jobs:
           # The only mutable mount roots are owned fresh source/stage dirs. Every
           # parent gets a NOFOLLOW directory open, and trusted file binds are
           # separate single-link read-only host controls.
-          for path in (source, root, node_root):
+          for path in (source, source + "/.git", root, node_root):
               fd = directory(path); os.close(fd)
           fd = directory(controls)
           try:
@@ -182,11 +180,45 @@ jobs:
           # directory. Mount individual immutable files; never mount its parent.
           controls="$RUNNER_TEMP/saved-prompt-controls"
           create_host_dir "$RUNNER_TEMP" saved-prompt-controls
-          printf 'fixture:x:%s:%s:Fixture:%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$root/home" | write_host_control "$controls" passwd
-          printf 'fixture:x:%s:\n' "$(id -g)" | write_host_control "$controls" group
-          printf '127.0.0.1 localhost\n' | write_host_control "$controls" hosts
-          printf 'hosts: files\npasswd: files\ngroup: files\n' | write_host_control "$controls" nsswitch.conf
-          printf 'hosts: files dns\npasswd: files\ngroup: files\n' | write_host_control "$controls" nsswitch-prep.conf
+          printf 'root:x:0:0:root:/root:/usr/sbin/nologin\nfixture:x:%s:%s:Fixture:/proof-staging/home:/bin/bash\n' "$(id -u)" "$(id -g)" | write_host_control "$controls" passwd
+          printf 'root:x:0:\nfixture:x:%s:\n' "$(id -g)" | write_host_control "$controls" group
+          create_host_dir "$controls" docker-config
+          # Trusted host control client only; its empty config and local socket
+          # are never mounted into containers or available through their env.
+          docker_host() { env -i PATH=/usr/bin:/bin /usr/bin/docker --host unix:///var/run/docker.sock --config "$controls/docker-config" "$@"; }
+          image='mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe'
+          expected_image='sha256:4a2f204daed3246485dcb89b1acf670414e59dbd51aa4e8a49471e9eebcf15bd linux amd64'
+          # Official v1.66.0-noble OCI index. AMD64 leaf manifest 53d5d5e3...
+          # references config 4a2f204d... (Docker inspect .Id).
+          # https://mcr.microsoft.com/en-us/product/playwright/tags
+          docker_host pull --platform linux/amd64 "$image" >/dev/null 2>&1 || { echo 'Pinned official container image unavailable'; exit 1; }
+          test "$(docker_host image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image")" = "$expected_image"
+          echo "Available disk KiB after pinned image pull: $(free_kib)"
+          test "$(free_kib)" -ge 10485760
+          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group
+          for mountsrc in "$controls" "$source" "$root" "$node_root"; do [[ "$mountsrc" != *,* ]]; done
+          # Qualify non-root Docker and actual loopback before executing source.
+          # No writable bind, no source, no credential or socket mount.
+          if ! docker_host run --rm --init --pull=never --platform linux/amd64 \
+            --network none --read-only --cap-drop ALL --security-opt no-new-privileges --ipc=private --log-driver=none \
+            --user "$(id -u):$(id -g)" --pids-limit 128 --shm-size 128m \
+            --mount "type=bind,src=$node_root,dst=/opt/pinned-node,readonly" \
+            --entrypoint /usr/bin/env "$image" -i PATH=/opt/pinned-node/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 \
+            /opt/pinned-node/bin/node --input-type=module -e '
+              import os from "node:os";
+              import fs from "node:fs";
+              import http from "node:http";
+              const status = fs.readFileSync("/proc/self/status", "utf8");
+              const mount = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").find(line => line.split(" ")[4] === "/");
+              const addresses = Object.values(os.networkInterfaces()).flat();
+              if (process.version !== "v24.24.0" || process.getuid() === 0 || !/^CapEff:\s+0+$/m.test(status) || !/^NoNewPrivs:\s+1$/m.test(status) || !mount?.split(" ")[5]?.split(",").includes("ro") || fs.existsSync("/var/run/docker.sock") || addresses.some(a => a && !a.internal) || !addresses.some(a => a && a.address === "127.0.0.1" && a.internal)) throw Error("Docker boundary failed");
+              const server = http.createServer((_req, res) => res.end("synthetic"));
+              await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+              try { if (await (await fetch("http://127.0.0.1:" + server.address().port)).text() !== "synthetic") throw Error("Loopback unavailable"); } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+            ' </dev/null >/dev/null 2>&1; then
+              echo 'Non-root loopback-only Docker isolation unavailable; refusing proof.' >&2
+              exit 1
+          fi
           # Frozen public staging retains networking only in this phase.
           write_host_control "$controls" stage-public.sh <<'SHCODE'
           #!/bin/bash
@@ -204,12 +236,11 @@ jobs:
           test "$(pnpm --version)" = 12.15.0
           pnpm fetch --frozen-lockfile --ignore-scripts --store-dir "$PROOF_ROOT/store"
           pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir "$PROOF_ROOT/store"
-          # Trusted frozen Playwright package downloads the pinned browser ONLY.
-          # Never invoke its sudo/--with-deps path. The hosted runner has installed
-          # native browser libraries; if any are absent, stop rather than relax.
+          # The official digest-pinned image already includes browser + libs.
+          # No browser download, sudo, or install-deps fallback.
           test "$(node -p 'require("./node_modules/playwright/package.json").version')" = 1.66.0
-          node node_modules/playwright/cli.js install chromium
           browser="$(node -p 'require("playwright").chromium.executablePath()')"
+          case "$browser" in /ms-playwright/*) ;; *) exit 1;; esac
           test -x "$browser"
           libraries="$(ldd "$browser")"
           if grep -q 'not found' <<< "$libraries"; then exit 1; fi
@@ -223,24 +254,25 @@ jobs:
             https://github.com/matrix-org/matrix-rust-sdk-crypto-nodejs/releases/download/v0.6.6/matrix-sdk-crypto.linux-x64-gnu.node
           test "$(sha256sum "$PROOF_ROOT/matrix-sdk-crypto.linux-x64-gnu.node" | cut -d' ' -f1)" = aeb21029ac6bb29cd06493f67b19a5a75b3d0371a1ab452fe59f78249350f0f7
           SHCODE
-          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group hosts nsswitch-prep.conf stage-public.sh
-          # The host apt package manager alone may provision Bubblewrap, from
-          # signed Ubuntu repositories above. No source/package manager sudo.
-          # Discard all prep stdout/stderr; no raw logs or workflow commands.
-          if ! bwrap --unshare-all --share-net --die-with-parent --new-session --clearenv --cap-drop ALL \
-            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
-            --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/os-release /etc/os-release \
-            --ro-bind /etc/ssl/certs /etc/ssl/certs --ro-bind /etc/resolv.conf /etc/resolv.conf \
-            --ro-bind "$controls/passwd" /etc/passwd --ro-bind "$controls/group" /etc/group --ro-bind "$controls/hosts" /etc/hosts --ro-bind "$controls/nsswitch-prep.conf" /etc/nsswitch.conf \
-            --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --tmpfs /run --tmpfs /home --dir /root \
-            --ro-bind "$node_root" "$node_root" --bind "$source" "$source" --bind "$root" "$root" \
-            --ro-bind "$controls/stage-public.sh" /run/stage-public.sh \
-            --setenv PATH "$root/bin:$node_bin:/usr/bin:/bin" --setenv HOME "$root/home" --setenv USER fixture --setenv LOGNAME fixture \
-            --setenv XDG_CONFIG_HOME "$root/config" --setenv XDG_CACHE_HOME "$root/cache" --setenv COREPACK_HOME "$root/corepack" --setenv TMPDIR "$root/tmp" --setenv PNPM_CONFIG_STORE_DIR "$root/store" \
-            --setenv LANG C.UTF-8 --setenv CI 1 --setenv PLAYWRIGHT_BROWSERS_PATH "$root/browsers" \
-            --setenv PROOF_ROOT "$root" --setenv PNPM_PIN "$pin" \
-            --chdir "$source" -- /usr/bin/bash --noprofile --norc /run/stage-public.sh </dev/null >/dev/null 2>&1; then
-              echo 'Credential-free pinned dependency/browser/native prerequisite staging failed; refusing proof.' >&2
+          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group stage-public.sh
+          # Separate public dependency stage; Docker bridge, not host network,
+          # same fixed mounts, no credential or host socket, no lifecycle scripts.
+          # All output is discarded.
+          if ! docker_host run --rm --init --pull=never --platform linux/amd64 \
+            --network bridge --read-only --cap-drop ALL --security-opt no-new-privileges --ipc=private --log-driver=none \
+            --user "$(id -u):$(id -g)" --pids-limit 512 --shm-size 512m \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,size=512m,mode=1777 \
+            --mount "type=bind,src=$node_root,dst=/opt/pinned-node,readonly" \
+            --mount "type=bind,src=$source,dst=/work/openclaw" --mount "type=bind,src=$root,dst=/proof-staging" \
+            --mount "type=bind,src=$source/.git,dst=/work/openclaw/.git,readonly" \
+            --mount "type=bind,src=$controls/passwd,dst=/etc/passwd,readonly" --mount "type=bind,src=$controls/group,dst=/etc/group,readonly" \
+            --mount "type=bind,src=$controls/stage-public.sh,dst=/run/stage-public.sh,readonly" \
+            --workdir /work/openclaw --entrypoint /usr/bin/env "$image" -i \
+            PATH=/proof-staging/bin:/opt/pinned-node/bin:/usr/bin:/bin HOME=/proof-staging/home USER=fixture LOGNAME=fixture \
+            XDG_CONFIG_HOME=/proof-staging/config XDG_CACHE_HOME=/proof-staging/cache COREPACK_HOME=/proof-staging/corepack TMPDIR=/proof-staging/tmp \
+            PNPM_CONFIG_STORE_DIR=/proof-staging/store LANG=C.UTF-8 CI=1 GIT_OPTIONAL_LOCKS=0 PLAYWRIGHT_BROWSERS_PATH=/ms-playwright PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+            PROOF_ROOT=/proof-staging PNPM_PIN="$pin" /bin/bash --noprofile --norc /run/stage-public.sh </dev/null >/dev/null 2>&1; then
+              echo 'Credential-free pinned dependency/native prerequisite staging failed; refusing proof.' >&2
               exit 1
           fi
           echo "Available disk KiB after staging: $(free_kib)"
@@ -330,7 +362,7 @@ jobs:
           # The only mutable mount roots are owned fresh source/stage dirs. Every
           # parent gets a NOFOLLOW directory open, and trusted file binds are
           # separate single-link read-only host controls.
-          for path in (source, root, node_root):
+          for path in (source, source + "/.git", root, node_root):
               fd = directory(path); os.close(fd)
           fd = directory(controls)
           try:
@@ -348,7 +380,7 @@ jobs:
               os.close(fd)
           ' "$@"
           }
-          # Host-only validation: this sibling root is NEVER bound into bwrap.
+          # Host-only validation: this sibling root is NEVER mounted into Docker.
           # Construct it afresh; the isolated process cannot replace parser/facts.
           host="$RUNNER_TEMP/saved-prompt-host"
           create_host_dir "$RUNNER_TEMP" saved-prompt-host
@@ -465,7 +497,11 @@ jobs:
           # Verify the boundary using only local addresses and a tiny synthetic HTTP response.
           node --input-type=module <<'NODECODE'
           import os from 'node:os';
+          import fs from 'node:fs';
           import http from 'node:http';
+          const status = fs.readFileSync('/proc/self/status', 'utf8');
+          const mount = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').find(line => line.split(' ')[4] === '/');
+          if (!/^CapEff:\s+0+$/m.test(status) || !/^NoNewPrivs:\s+1$/m.test(status) || !mount?.split(' ')[5]?.split(',').includes('ro') || fs.existsSync('/var/run/docker.sock')) throw Error('Docker boundary failed');
           const addresses = Object.values(os.networkInterfaces()).flat();
           if (!addresses.some(a => a && a.address === '127.0.0.1' && a.internal) || addresses.some(a => a && !a.internal)) throw Error('network not loopback-only');
           if (process.getuid() === 0 || Object.keys(process.env).some(k => /(^GITHUB_|^ACTIONS_|TOKEN|SECRET|API_KEY|PASSWORD|AUTHORIZATION)/i.test(k))) throw Error('unexpected credentials or privilege');
@@ -501,6 +537,7 @@ jobs:
           test "$(git diff --name-only)" = ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
           # Exact real browser (not the system Chromium fallback).
           export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
+          case "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" in /ms-playwright/*) ;; *) exit 1;; esac
           test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
           if [[ "$PROOF_MODE" == baseline ]]; then
             export OPENCLAW_PRIVATE_SAVED_BASELINE=1
@@ -511,26 +548,36 @@ jobs:
           # Untrusted stdout/stderr is forwarded only to the host's bounded validator.
           node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner --maxWorkers=1 --project ui-e2e-serial-standalone ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts -t "$filter"
           SHCODE
-          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group hosts nsswitch.conf run-isolated.sh
+          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group run-isolated.sh
           verify_host_inputs "$host" "$source" "$root" "$node_root" summarize.py
-          # Bubblewrap creates a new mount, PID and network namespace, exposing only
-          # OS libraries, pinned toolchain and our owned checkout/staging directories.
-          # It executes as the non-root hosted runner. No sudo or capability fallback.
-          if ! bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \
-            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
-            --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/os-release /etc/os-release \
-            --ro-bind "$controls/passwd" /etc/passwd --ro-bind "$controls/group" /etc/group --ro-bind "$controls/hosts" /etc/hosts --ro-bind "$controls/nsswitch.conf" /etc/nsswitch.conf \
-            --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --tmpfs /run --tmpfs /home --dir /root \
-            --ro-bind "$node_root" "$node_root" --bind "$source" "$source" --bind "$root" "$root" \
-            --ro-bind "$controls/run-isolated.sh" /run/run-isolated.sh \
-            --setenv PATH "$root/bin:$node_bin:/usr/bin:/bin" --setenv HOME "$root/home" --setenv USER fixture --setenv LOGNAME fixture \
-            --setenv XDG_CONFIG_HOME "$root/config" --setenv XDG_CACHE_HOME "$root/cache" --setenv COREPACK_HOME "$root/corepack" --setenv TMPDIR "$root/tmp" --setenv PNPM_CONFIG_STORE_DIR "$root/store" \
-            --setenv LANG C.UTF-8 --setenv CI 1 --setenv NO_PROXY 127.0.0.1,localhost,::1 --setenv PLAYWRIGHT_BROWSERS_PATH "$root/browsers" \
-            --setenv OPENCLAW_UI_E2E_ARTIFACT_DIR "$root/raw-media" --setenv OPENCLAW_UI_E2E_DIAGNOSTIC_DIR "$root/tmp/private-diagnostics" \
-            --setenv PROOF_ROOT "$root" --setenv PROOF_MODE "$PROOF_MODE" --setenv EXPECTED_REVISION "$EXPECTED_REVISION" \
-            --chdir "$source" -- /usr/bin/bash --noprofile --norc /run/run-isolated.sh </dev/null 2>&1 | \
+          for mountsrc in "$controls" "$source" "$root" "$node_root"; do [[ "$mountsrc" != *,* ]]; done
+          docker_host() { env -i PATH=/usr/bin:/bin /usr/bin/docker --host unix:///var/run/docker.sock --config "$controls/docker-config" "$@"; }
+          image='mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe'
+          expected_image='sha256:4a2f204daed3246485dcb89b1acf670414e59dbd51aa4e8a49471e9eebcf15bd linux amd64'
+          test "$(docker_host image inspect --format '{{.Id}} {{.Os}} {{.Architecture}}' "$image")" = "$expected_image"
+          # Offline proof: separate default-seccomp Docker container, private
+          # IPC/shm, root filesystem read-only, no capabilities, no user profile,
+          # no Docker socket, no egress and no image pull/fallback. All stdout
+          # and stderr, including ancestors, reach only the bounded host parser.
+          if ! docker_host run --rm --init --pull=never --platform linux/amd64 \
+            --network none --read-only --cap-drop ALL --security-opt no-new-privileges --ipc=private --log-driver=none \
+            --user "$(id -u):$(id -g)" --pids-limit 1024 --shm-size 1g \
+            --tmpfs /tmp:rw,nosuid,nodev,exec,size=512m,mode=1777 \
+            --mount "type=bind,src=$node_root,dst=/opt/pinned-node,readonly" \
+            --mount "type=bind,src=$source,dst=/work/openclaw" --mount "type=bind,src=$root,dst=/proof-staging" \
+            --mount "type=bind,src=$source/.git,dst=/work/openclaw/.git,readonly" \
+            --mount "type=bind,src=$controls/passwd,dst=/etc/passwd,readonly" --mount "type=bind,src=$controls/group,dst=/etc/group,readonly" \
+            --mount "type=bind,src=$controls/run-isolated.sh,dst=/run/run-isolated.sh,readonly" \
+            --workdir /work/openclaw --entrypoint /usr/bin/env "$image" -i \
+            PATH=/proof-staging/bin:/opt/pinned-node/bin:/usr/bin:/bin HOME=/proof-staging/home USER=fixture LOGNAME=fixture \
+            XDG_CONFIG_HOME=/proof-staging/config XDG_CACHE_HOME=/proof-staging/cache COREPACK_HOME=/proof-staging/corepack TMPDIR=/proof-staging/tmp \
+            PNPM_CONFIG_STORE_DIR=/proof-staging/store LANG=C.UTF-8 CI=1 GIT_OPTIONAL_LOCKS=0 NO_PROXY=127.0.0.1,localhost,::1 \
+            PLAYWRIGHT_BROWSERS_PATH=/ms-playwright PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+            OPENCLAW_UI_E2E_ARTIFACT_DIR=/proof-staging/raw-media OPENCLAW_UI_E2E_DIAGNOSTIC_DIR=/proof-staging/tmp/private-diagnostics \
+            PROOF_ROOT=/proof-staging PROOF_MODE="$PROOF_MODE" EXPECTED_REVISION="$EXPECTED_REVISION" \
+            /bin/bash --noprofile --norc /run/run-isolated.sh </dev/null 2>&1 | \
             env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$host/summarize.py" "$PROOF_MODE" "$host"; then
-              echo 'Real-Gateway proof blocked or failed; no diagnostic or raw output published.' >&2
+              echo 'Real-Gateway Docker proof blocked or failed; no diagnostic or raw output published.' >&2
               exit 1
           fi
           # Host-only collector: no mount can alter it or its output. Reject every
@@ -662,7 +709,7 @@ jobs:
               require(not remaining and seen == allowed)
               result = {"sourceRevision": revision, "fixture": "v4", "isolatedRealGateway": True,
                         "localScriptedModel": True, "testedBrowser": "Playwright 1.66.0 Chromium",
-                        "network": "loopback only", "proof": parsed, "screenshots": sorted(media, key=lambda m: m["name"]),
+                        "network": "Docker none; loopback only", "containerImage": "mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe", "proof": parsed, "screenshots": sorted(media, key=lambda m: m["name"]),
                         "mediaScope": "ordinary and retry screenshots only; large and delayed loading validated by facts, not screenshots"}
               write_new(safefd, "facts.json", (json.dumps(result, indent=2) + "\n").encode())
               require(set(os.listdir(safefd)) == {"facts.json", *allowed})
