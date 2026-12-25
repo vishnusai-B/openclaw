@@ -1,0 +1,536 @@
+diff --git a/ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts b/ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
+--- a/ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
++++ b/ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
+@@ -2,7 +2,7 @@
+ import path from "node:path";
+ import { withTimeout } from "@openclaw/fs-safe/advanced";
+ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+-import { type Page, webkit } from "playwright";
++import { type Locator, type Page, webkit } from "playwright";
+ import { expect, it, onTestFinished } from "vitest";
+ import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
+ import {
+@@ -11,9 +11,18 @@
+   patchSessionEntryCore,
+ } from "../../../src/config/sessions/session-accessor.ts";
+ import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
+-import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
++import {
++  createOpenAiResponsesModelConfig,
++  startOpenAiResponsesModelServer,
++} from "../../../test/helpers/openai-responses-model-fixture.ts";
++import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
++import {
++  createOpenClawTestInstance,
++  type OpenClawTestInstance,
++} from "../../../test/helpers/openclaw-test-instance.ts";
+ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+ import type { ConfigSnapshot } from "../api/types.ts";
++import { extractTextCached } from "../lib/chat/message-extract.ts";
+ import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+ import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+@@ -22,6 +31,7 @@
+   createChatGatewayFixture,
+   createChatGatewayInstance,
+ } from "./chat-real-gateway.test-support.ts";
++import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+ 
+ const sessionKey = "agent:main:completed-history-proof";
+@@ -985,3 +995,495 @@
+     );
+   });
+ });
++
++
++// PRIVATE proof fixture for #232497/#232628. Apply only to a disposable worktree;
++// not part of the proposed production change. No Gateway responses are mocked.
++const proofReply = "Synthetic reading check complete.";
++const proofMaxChars = 8_000_000;
++const proofImageHost = "saved-message-image.invalid";
++let proofInstance: OpenClawTestInstance;
++const proofGateway = createChatGatewayFixture(() => proofInstance);
++let proofModelRequests = 0;
++const savedProofSuite = createControlUiE2eSuite({
++  name: "Saved prompt proof through the shipped Control UI and a real Gateway",
++  startServerBeforeBrowser: true,
++  resources: proofGateway.resources,
++  async startServer() {
++    const provider = await startOpenAiResponsesModelServer({
++      modelId: "saved-prompt-fixture",
++      bindError: "Synthetic model fixture did not bind loopback",
++      onRequest: async (request, response) => {
++        // Drain the request without retaining or printing bodies or headers.
++        for await (const _chunk of request) {
++          // No external model or tool calls.
++        }
++        proofModelRequests += 1;
++        writeOpenAiResponsesText(response, {
++          text: proofReply,
++          messageId: "synthetic-reply-" + proofModelRequests,
++          responseId: "synthetic-response-" + proofModelRequests,
++        });
++      },
++    });
++    const modelConfig = createOpenAiResponsesModelConfig({
++      baseUrl: provider.baseUrl,
++      providerId: "openai",
++      modelId: "saved-prompt-fixture",
++      reasoning: false,
++      toolProfile: "minimal",
++    });
++    const close = () =>
++      runQaGatewayFixture(
++        () => proofInstance?.cleanup(),
++        provider.close,
++      );
++    try {
++      proofInstance = await createOpenClawTestInstance({
++        name: "saved-prompt-private-proof",
++        entrypoint: ["dist/index.js"],
++        env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
++        config: {
++          ...modelConfig,
++          models: { ...modelConfig.models, catalogRefresh: { enabled: false } },
++          gateway: { bind: "loopback", controlUi: { enabled: true } },
++          plugins: { allow: ["openai"], slots: { memory: "none" } },
++          cron: { enabled: false },
++          update: { checkOnStart: false },
++          browser: { enabled: false },
++          tools: { ...modelConfig.tools, deny: ["*"] },
++          logging: { level: "error", consoleLevel: "error" },
++        },
++      });
++      ensureGatewayOwnerProfile("Synthetic viewer", { env: proofInstance.env });
++      await proofInstance.startGateway();
++      return { baseUrl: "http://127.0.0.1:" + proofInstance.port + "/", close };
++    } catch {
++      return runQaGatewayFixture(async (): Promise<never> => {
++        throw new Error("Private real-Gateway fixture did not start");
++      }, close);
++    }
++  },
++});
++
++function savedProofText(length: number, label: string, image = false) {
++  const marker = "END OF SYNTHETIC READINGS " + label.toUpperCase();
++  const prefix = "Instrument readings for " + label + ".\n\n";
++  const suffix =
++    "\n\n" +
++    (image ? "![Synthetic image](https://" + proofImageHost + "/fixture.png)\n\n" : "") +
++    marker;
++  const line = "Synthetic instrument reading: within tolerance.\n\n";
++  const fillerLength = length - prefix.length - suffix.length;
++  const body =
++    prefix + line.repeat(Math.ceil(fillerLength / line.length)).slice(0, fillerLength) + suffix;
++  expect(body.length).toBe(length);
++  return { body, marker };
++}
++
++async function withSavedProofPage<T>(
++  run: (page: Page, externalImageRequests: () => number) => Promise<T>,
++) {
++  // A truly fresh Chromium context: no retained UI runtime adapter, persistent
++  // browser profile, mocked clipboard, recorded traces, or personal browser state.
++  const context = await savedProofSuite.browser.newContext({
++    viewport,
++    locale: "en-US",
++    colorScheme: "light",
++    reducedMotion: "reduce",
++    serviceWorkers: "block",
++  });
++  let externalImageRequests = 0;
++  try {
++    const origin = new URL(savedProofSuite.server.baseUrl).origin;
++    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
++    await context.route("**/*", (route) => {
++      const url = new URL(route.request().url());
++      if (url.origin === origin || url.protocol === "data:" || url.protocol === "blob:") {
++        return route.continue();
++      }
++      if (url.hostname === proofImageHost) {
++        externalImageRequests += 1;
++      }
++      return route.abort("blockedbyclient");
++    });
++    const page = await context.newPage();
++    page.setDefaultTimeout(30_000);
++    try {
++      await pairFixture(page, proofInstance);
++    } catch {
++      // A deviceless pairing URL may contain an ephemeral secret. Never print it.
++      throw new Error("Private fixture pairing failed");
++    }
++    return await run(page, () => externalImageRequests);
++  } finally {
++    await context.close();
++  }
++}
++
++async function realSavedRecord(sessionKey: string, body: string) {
++  const history = () =>
++    proofGateway.getClient().request<{ messages: unknown[] }>("chat.history", { sessionKey });
++  let id: string | undefined;
++  let preview = "";
++  await expect
++    .poll(async () => {
++      const { messages } = await history();
++      const row = messages.find((entry) => asOptionalRecord(entry)?.role === "user");
++      const meta = asOptionalRecord(asOptionalRecord(row)?.["__openclaw"]);
++      if (typeof meta?.id !== "string" || meta.truncated !== true) {
++        return false;
++      }
++      id = meta.id;
++      preview = extractTextCached(row) ?? "";
++      return preview.length > 0 && preview.length < body.length;
++    })
++    .toBe(true);
++  if (!id) {
++    throw new Error("Gateway did not persist a clipped saved message");
++  }
++  // Separate, genuine full record read; compares only booleans, never logs body.
++  const result = await proofGateway.getClient().request<{ ok: boolean; message?: unknown }>(
++    "chat.message.get",
++    { sessionKey, agentId: "main", messageId: id, maxChars: proofMaxChars },
++  );
++  expect(result.ok && extractTextCached(result.message) === body).toBe(true);
++  return { id, preview, previewLength: preview.length };
++}
++
++type SavedProofFault = "hold" | "not-found" | "capped";
++async function routeSavedRecovery(
++  page: Page,
++  key: string,
++  message: string,
++  fault: SavedProofFault,
++) {
++  let requests = 0;
++  let completeArtifactsRead = false;
++  let realFaultReplies = 0;
++  let manualRetry = false;
++  let lastRequestedMaxChars: unknown;
++  const held = Promise.withResolvers<() => void>();
++  const url = new URL(savedProofSuite.server.baseUrl);
++  url.protocol = "ws:";
++  await page.routeWebSocket("**/*", (socket) => {
++    if (new URL(socket.url()).origin !== url.origin) {
++      socket.close();
++      return;
++    }
++    const server = socket.connectToServer();
++    const recoveries = new Map<string, boolean>();
++    const artifactRequests = new Set<string>();
++    socket.onMessage((wire) => {
++      const frame = asOptionalRecord(JSON.parse(wire.toString()));
++      const params = asOptionalRecord(frame?.params);
++      if (
++        frame?.method === "artifacts.list" &&
++        params?.sessionKey === key &&
++        !params.messageRole &&
++        typeof frame.id === "string"
++      ) {
++        artifactRequests.add(frame.id);
++      }
++      if (
++        frame?.method === "chat.message.get" &&
++        params?.sessionKey === key &&
++        params.messageId === message &&
++        typeof frame.id === "string"
++      ) {
++        requests += 1;
++        lastRequestedMaxChars = params.maxChars;
++        const injectFault = !manualRetry && fault !== "hold";
++        recoveries.set(frame.id, injectFault);
++        // Change only a targeted proof read to elicit a genuine response from
++        // the isolated real Gateway. All other requests/responses pass through.
++        if (injectFault) {
++          const replacement =
++            fault === "not-found"
++              ? { messageId: "synthetic-missing-entry" }
++              : { maxChars: 8_000 };
++          server.send(JSON.stringify({ ...frame, params: { ...params, ...replacement } }));
++          return;
++        }
++      }
++      server.send(wire);
++    });
++    server.onMessage((wire) => {
++      const frame = asOptionalRecord(JSON.parse(wire.toString()));
++      if (frame?.type === "res" && typeof frame.id === "string") {
++        const payload = asOptionalRecord(frame.payload);
++        if (artifactRequests.delete(frame.id)) {
++          const attachments = asOptionalRecord(payload?.attachments);
++          completeArtifactsRead =
++            frame.ok === true &&
++            !!attachments &&
++            attachments.truncated !== true &&
++            Array.isArray(attachments.messages) &&
++            attachments.messages.length === 0;
++        }
++        if (recoveries.has(frame.id)) {
++          const injected = recoveries.get(frame.id);
++          recoveries.delete(frame.id);
++          if (injected) {
++            const metadata = asOptionalRecord(asOptionalRecord(payload?.message)?.["__openclaw"]);
++            if (
++              frame.ok === true &&
++              (fault === "not-found"
++                ? payload?.ok === false && payload.unavailableReason === "not_found"
++                : payload?.ok === true && metadata?.truncated === true)
++            ) {
++              realFaultReplies += 1;
++            }
++          } else if (fault === "hold" && requests === 1) {
++            // Hold the *real* server's first target response without altering it.
++            held.resolve(() => socket.send(wire));
++            return;
++          }
++        }
++      }
++      socket.send(wire);
++    });
++  });
++  return {
++    held: held.promise,
++    count: () => requests,
++    faultReplies: () => realFaultReplies,
++    maxChars: () => lastRequestedMaxChars,
++    artifactsComplete: () => completeArtifactsRead,
++    retry: () => {
++      manualRetry = true;
++    },
++  };
++}
++
++function savedProofBubble(page: Page, id: string) {
++  const { pane } = chatControls(page);
++  const bubble = pane.locator(".chat-bubble[data-entry-id=" + JSON.stringify(id) + "]");
++  const group = bubble.locator(
++    'xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " chat-group ")][1]',
++  );
++  return {
++    pane,
++    bubble,
++    group,
++    copy: group.getByRole("button", { name: "Copy as markdown", exact: true }),
++  };
++}
++
++async function savedCopyMenu(page: Page, bubble: Locator) {
++  await bubble.click({ button: "right" });
++  const menu = page.locator(".chat-reply-context-menu");
++  await menu.waitFor();
++  return menu.getByRole("menuitem", { name: "Copy as markdown", exact: true });
++}
++
++async function assertSavedCopyBlocked(page: Page, bubble: Locator, copy: Locator) {
++  expect(await copy.count()).toBe(0);
++  const menuCopy = await savedCopyMenu(page, bubble);
++  expect(await menuCopy.count()).toBe(0);
++  await page.keyboard.press("Escape");
++}
++
++async function assertSavedClipboard(page: Page, action: Locator, expected: string) {
++  await page.evaluate(() => navigator.clipboard.writeText("before synthetic copy"));
++  await action.click();
++  await expect
++    .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())) === expected)
++    .toBe(true);
++}
++
++async function proveSavedPrompt(
++  key: string,
++  body: string,
++  marker: string,
++  fault: SavedProofFault,
++  label: string,
++  options: { files?: boolean; image?: boolean } = {},
++) {
++  const saved = await realSavedRecord(key, body);
++  await withSavedProofPage(async (page, externalImageRequests) => {
++    const transport = await routeSavedRecovery(page, key, saved.id, fault);
++    await page.goto(controlUiSessionUrl(savedProofSuite.server.baseUrl, key));
++    await waitForControlUiGatewayReady(page);
++    await assertServedUi(page, savedProofSuite.server.baseUrl);
++    const { pane, bubble, copy, group } = savedProofBubble(page, saved.id);
++    await bubble.waitFor({ state: "visible" });
++    if (fault === "hold") {
++      const release = await withTimeout(transport.held, 15_000);
++      try {
++        await assertSavedCopyBlocked(page, bubble, copy);
++        expect(transport.count()).toBe(1);
++      } finally {
++        release();
++      }
++    } else {
++      const retry = bubble.getByRole("button", { name: "Retry", exact: true });
++      await retry.waitFor({ timeout: 30_000 });
++      await assertSavedCopyBlocked(page, bubble, copy);
++      // not_found retains the pre-existing bound of 3 automatic attempts;
++      // a clipped successful reply requires immediate explicit retry.
++      expect(transport.count()).toBe(fault === "not-found" ? 3 : 1);
++      expect(transport.faultReplies()).toBe(transport.count());
++      if (captureMedia) {
++        const frame = await takeControlUiScreenshotFrame(page, pane, [retry], {
++          animations: "disabled",
++          elements: [pane],
++          scrollTo: retry,
++        });
++        await writeFile(path.join(savedProofSuite.artifactDir, label + "-retry.png"), frame.elements[0]!.png);
++      }
++      transport.retry();
++      await retry.click();
++    }
++    await copy.waitFor({ state: "attached", timeout: 30_000 });
++    expect(transport.maxChars()).toBe(proofMaxChars);
++    const expand = group.getByRole("button", { name: "Show more", exact: true });
++    await expand.waitFor({ state: "visible" });
++    await expand.click();
++    await expect
++      .poll(async () => (await bubble.locator(".chat-text").textContent())?.includes(marker) === true)
++      .toBe(true);
++    if (options.image) {
++      // The authored URL survives as an inert, visible link, not an image.
++      // A CSP block alone isn't sufficient proof of the renderer guard.
++      const link = bubble.locator('a[href="https://' + proofImageHost + '/fixture.png"]');
++      await link.waitFor({ state: "visible" });
++      expect(await link.count()).toBe(1);
++      expect(await bubble.locator('img[src*="' + proofImageHost + '"]').count()).toBe(0);
++      expect(externalImageRequests()).toBe(0);
++    }
++    if (captureMedia && body.length < 20_000) {
++      const tail = bubble.getByText(marker, { exact: true });
++      const frame = await takeControlUiScreenshotFrame(page, pane, [tail], {
++        animations: "disabled",
++          elements: [pane],
++        scrollTo: tail,
++      });
++      await writeFile(path.join(savedProofSuite.artifactDir, label + "-after.png"), frame.elements[0]!.png);
++    }
++    await assertSavedClipboard(page, copy, body);
++    // Reset clipboard BEFORE opening the context menu. Focus/menu interaction
++    // must not be lost to another Clipboard API write.
++    await page.evaluate(() => navigator.clipboard.writeText("before context copy"));
++    const menuCopy = await savedCopyMenu(page, bubble);
++    await menuCopy.click();
++    await expect
++      .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())) === body)
++      .toBe(true);
++    if (options.files) {
++      await openChatSidePanelType(page, "Files");
++      const files = page.locator('[data-panel-slot="workspace"]:not([hidden])');
++      await files.waitFor({ state: "visible" });
++      await expect.poll(transport.artifactsComplete).toBe(true);
++      await expect.poll(async () =>
++        await files.getByText("Loading attachments…", { exact: true }).count() === 0 &&
++        await files.getByText("Chat attachment coverage is not yet known.", { exact: true }).count() === 0 &&
++        await files.getByText("Showing attachments available in the loaded chat. Earlier or omitted content may contain more.", { exact: true }).count() === 0,
++      ).toBe(true);
++    }
++    // This is intentionally the only fixture-specific textual evidence.
++    console.info("SAVED_PROMPT_PRIVATE_PROOF", JSON.stringify({
++      label, length: body.length, previewLength: saved.previewLength, fault,
++      exactToolbarAndContextClipboard: true, markerRendered: true,
++      requests: transport.count(), realFaultReplies: transport.faultReplies(),
++      ...(options.image ? { automaticRemoteImageRequests: externalImageRequests(), remoteImageLinkPreserved: true } : {}),
++      ...(options.files ? { completeTextOnlyAttachmentCoverage: true } : {}),
++    }));
++  });
++}
++
++savedProofSuite.define(() => {
++  it("saved prompt proof: send, fresh Chromium reload and exact Copy (10676)", async () => {
++    const key = "agent:main:saved-prompt-ordinary-proof";
++    const { body, marker } = savedProofText(10_676, "ordinary");
++    await proofGateway.getClient().request("sessions.create", {
++      key, agentId: "main", label: "Synthetic readings (ordinary send)",
++    });
++    await withSavedProofPage(async (page) => {
++      const callsBefore = proofModelRequests;
++      await page.goto(controlUiSessionUrl(savedProofSuite.server.baseUrl, key));
++      await waitForControlUiGatewayReady(page);
++      await assertServedUi(page, savedProofSuite.server.baseUrl);
++      const { pane, composer, send } = chatControls(page);
++      await composer.fill(body);
++      await send.click();
++      await pane.locator(".chat-group.assistant").getByText(proofReply, { exact: true }).waitFor({
++        timeout: 60_000,
++      });
++      await expect.poll(() => proofModelRequests > callsBefore).toBe(true);
++    });
++    // Fresh browser context reading persisted real-Gateway state, not optimistic send.
++    if (process.env.OPENCLAW_PRIVATE_SAVED_BASELINE === "1") {
++      // Run ONLY against a pristine pre-fix production build; this is not a passing
++      // patched test. Capture the observed truncation and actual clipboard length.
++      const saved = await realSavedRecord(key, body);
++      await withSavedProofPage(async (page) => {
++        await page.goto(controlUiSessionUrl(savedProofSuite.server.baseUrl, key));
++        await waitForControlUiGatewayReady(page);
++        await assertServedUi(page, savedProofSuite.server.baseUrl);
++        const { pane, bubble, group, copy } = savedProofBubble(page, saved.id);
++        await bubble.waitFor();
++        const expand = group.getByRole("button", { name: "Show more", exact: true });
++        await expand.click();
++        expect((await bubble.locator(".chat-text").textContent())?.includes(marker)).toBe(false);
++        await page.evaluate(() => navigator.clipboard.writeText("before baseline copy"));
++        await copy.click();
++        await expect
++          .poll(async () =>
++            (await page.evaluate(() => navigator.clipboard.readText())) !== "before baseline copy",
++          )
++          .toBe(true);
++        const clipboard = await page.evaluate(() => navigator.clipboard.readText());
++        const values = {
++          length: clipboard.length,
++          exact: clipboard === body,
++          matchesRealGatewayPreview: clipboard === saved.preview,
++        };
++        expect(values.exact).toBe(false);
++        expect(values.matchesRealGatewayPreview).toBe(true);
++        expect(values.length).toBeLessThan(body.length);
++        expect(values.length).toBeGreaterThan(0);
++        if (captureMedia) {
++          const anchor = bubble.getByText("...(truncated)...", { exact: false }).last();
++          const frame = await takeControlUiScreenshotFrame(page, pane, [anchor], {
++            animations: "disabled",
++          elements: [pane],
++            scrollTo: anchor,
++          });
++          await writeFile(path.join(savedProofSuite.artifactDir, "ordinary-before.png"), frame.elements[0]!.png);
++        }
++        console.info("SAVED_PROMPT_PRIVATE_BASELINE", JSON.stringify({
++          length: body.length, copiedLength: values.length, exactClipboard: values.exact,
++          markerRendered: false, matchesRealGatewayPreview: values.matchesRealGatewayPreview,
++        }));
++      });
++      return;
++    }
++    await proveSavedPrompt(key, body, marker, "hold", "ordinary", { files: true });
++  }, 180_000);
++
++  it.each([
++    { label: "large", size: 600_000, fault: "hold" },
++    { label: "missing", size: 10_676, fault: "not-found" },
++    { label: "capped", size: 10_676, fault: "capped", image: true },
++  ] as const)("saved prompt proof: seeded $label record, $fault response and exact Copy", async (scenario) => {
++    // Genuine persisted transcript seeding, deliberately not a model call or a
++    // claim that a 600k-character composer send/model run was tested.
++    const key = "agent:main:saved-prompt-proof-" + scenario.label;
++    const hasImage = "image" in scenario && scenario.image;
++    const { body, marker } = savedProofText(scenario.size, scenario.label, hasImage);
++    const { sessionId } = await proofGateway.getClient().request<{ sessionId: string }>(
++      "sessions.create", { key, agentId: "main", label: "Synthetic readings (" + scenario.label + ")" },
++    );
++    await appendTranscriptMessages(
++      { agentId: "main", sessionKey: key, sessionId, env: proofInstance.env },
++      { messages: [{ eventId: "synthetic-readings-" + scenario.label, message: {
++        role: "user", content: [text(body)],
++      } }] },
++    );
++    await proveSavedPrompt(key, body, marker, scenario.fault, scenario.label, {
++      image: hasImage,
++      files: scenario.label === "large",
++    });
++  }, 180_000);
++});

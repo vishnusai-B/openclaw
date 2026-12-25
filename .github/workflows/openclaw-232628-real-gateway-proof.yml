@@ -1,0 +1,687 @@
+# UNRUN draft. Copy only after explicit authorization to the new orphan branch.
+name: OpenClaw 232628 synthetic real-Gateway proof
+on:
+  push:
+    branches: [proof/openclaw-232628-real-gateway]
+permissions:
+  contents: read
+concurrency:
+  group: openclaw-232628-synthetic-real-gateway-proof
+  cancel-in-progress: false
+jobs:
+  proof:
+    if: github.repository == 'vishnusai-B/openclaw' && github.ref == 'refs/heads/proof/openclaw-232628-real-gateway' && github.event_name == 'push' && github.event.created == true && github.event.before == '0000000000000000000000000000000000000000' && github.event.deleted == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: baseline
+            repository: openclaw/openclaw
+            revision: c51dbd7773769f19379163d8b75b529cb357a611
+          - mode: patched
+            repository: vishnusai-B/openclaw
+            revision: 9df78f50cbf9a3e2e3b53655d6acf02d29b5ec6f
+    steps:
+      - name: Check out just the proof branch files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, exact upstream pin
+        with:
+          ref: ${{ github.sha }}
+          path: proof-input
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Check out immutable source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.revision }}
+          path: source
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Install exact upstream Node release (no cache)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0, exact upstream pin
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify source and stage public dependencies only
+        timeout-minutes: 18
+        shell: bash
+        env:
+          EXPECTED_REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/saved-prompt-proof"
+          source="$GITHUB_WORKSPACE/source"
+          fixture="$GITHUB_WORKSPACE/proof-input/openclaw-private-real-gateway-proof-f98268b8-v4.patch"
+          test "$(git -C "$source" rev-parse HEAD)" = "$EXPECTED_REVISION"
+          expected_tree="$(printf '%s\n' '.github/workflows/openclaw-232628-real-gateway-proof.yml' 'openclaw-private-real-gateway-proof-f98268b8-v4.patch')"
+          test "$(git -C "$GITHUB_WORKSPACE/proof-input" ls-tree -r --name-only HEAD)" = "$expected_tree"
+          test "$(sha256sum "$fixture" | cut -d' ' -f1)" = 4d599fe070e7520ae0a34879b2ccb522ae0f5993560d013366372eab3a07a97a
+          cd "$source"
+          test "$(sha256sum ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts | cut -d' ' -f1)" = 403ddd0d4f688e89694cb40c544962a16fd14bf7d2e6f6073d25c3ef2063cbe2
+          git apply --check "$fixture"
+          git apply "$fixture"
+          git diff --check
+          test "$(git diff --name-only)" = ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
+          # Checkout used no persisted credentials. Remove even its public remote config.
+          git config --local --remove-section remote.origin
+          if git config --local --name-only --get-regexp '(^include|credential|extraheader|http\..*proxy|insteadof)' >/dev/null 2>&1; then
+            echo 'Unexpected local Git config; refusing to execute source.' >&2; exit 1
+          fi
+          # No personal home/profile, Actions credential env, or shared cache in prep.
+          mkdir -p "$root"/{home,cache,config,corepack,store,bin,browsers,tmp,raw-media}
+          free_kib() { df -Pk "$source" | awk 'NR==2 {print $4}'; }
+          echo "Available disk KiB before staging: $(free_kib)"
+          test "$(free_kib)" -ge 10485760
+          # Runner apt's signed public packages only. Do not execute source with sudo.
+          if ! command -v bwrap >/dev/null; then
+            sudo -n apt-get -qq update >/dev/null 2>&1 || { echo 'Runner isolation package index unavailable'; exit 1; }
+            sudo -n apt-get -qq install -y --no-install-recommends bubblewrap >/dev/null 2>&1 || { echo 'Runner isolation tool unavailable'; exit 1; }
+          fi
+          bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+            --proc /proc --dev /dev --tmpfs /tmp -- /usr/bin/true >/dev/null 2>&1 || { echo 'Non-root runner isolation unavailable; refusing proof'; exit 1; }
+          node_bin="$(dirname "$(command -v node)")"
+          node_root="$(dirname "$node_bin")"
+          test "$(node --version)" = v24.24.0
+          test -x "$node_bin/corepack"
+          pin='pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61'
+          test "$(node -p 'require("./package.json").packageManager')" = "$pin"
+          test "$(node -p 'require("./package.json").devDependencies.playwright')" = 1.66.0
+          # Trusted host-only control directories; never take a host path or write
+          # target from the preceding sandbox's writable source/staging tree.
+          create_host_dir() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          base, name = sys.argv[1:]
+          assert os.path.isabs(base) and os.path.normpath(base) == base and "/" not in name and name not in ("", ".", "..")
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          fd = os.open("/", flags)
+          try:
+              for component in base.split("/")[1:]:
+                  nextfd = os.open(component, flags, dir_fd=fd)
+                  os.close(fd); fd = nextfd
+              os.mkdir(name, 0o700, dir_fd=fd)
+              child = os.open(name, flags, dir_fd=fd)
+              try:
+                  st = os.fstat(child)
+                  assert stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700
+              finally:
+                  os.close(child)
+          finally:
+              os.close(fd)
+          ' "$1" "$2"
+          }
+          write_host_control() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          path, name = sys.argv[1:]
+          assert os.path.isabs(path) and os.path.normpath(path) == path and "/" not in name and name not in ("", ".", "..")
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          fd = os.open("/", flags)
+          try:
+              for component in path.split("/")[1:]:
+                  nextfd = os.open(component, flags, dir_fd=fd)
+                  os.close(fd); fd = nextfd
+              parent = os.fstat(fd)
+              assert stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid() and parent.st_mode & 0o777 == 0o700
+              buf = sys.stdin.buffer.read(131073)
+              assert 0 < len(buf) <= 131072 and not sys.stdin.buffer.read(1)
+              child = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400, dir_fd=fd)
+              with os.fdopen(child, "wb") as output:
+                  output.write(buf)
+          finally:
+              os.close(fd)
+          ' "$1" "$2"
+          }
+          verify_host_inputs() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          controls, source, root, node_root, *names = sys.argv[1:]
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          def directory(path):
+              assert os.path.isabs(path) and os.path.normpath(path) == path
+              fd = os.open("/", flags)
+              try:
+                  for component in path.split("/")[1:]:
+                      nextfd = os.open(component, flags, dir_fd=fd)
+                      os.close(fd); fd = nextfd
+                  assert stat.S_ISDIR(os.fstat(fd).st_mode)
+                  return fd
+              except BaseException:
+                  os.close(fd); raise
+          # The only mutable mount roots are owned fresh source/stage dirs. Every
+          # parent gets a NOFOLLOW directory open, and trusted file binds are
+          # separate single-link read-only host controls.
+          for path in (source, root, node_root):
+              fd = directory(path); os.close(fd)
+          fd = directory(controls)
+          try:
+              st = os.fstat(fd)
+              assert st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700
+              for name in names:
+                  assert "/" not in name and name not in ("", ".", "..")
+                  child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+                  try:
+                      st = os.fstat(child)
+                      assert stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1 and st.st_mode & 0o777 == 0o400 and 0 < st.st_size <= 131072
+                  finally:
+                      os.close(child)
+          finally:
+              os.close(fd)
+          ' "$@"
+          }
+          # The prep and offline script/control files live in a sibling host-only
+          # directory. Mount individual immutable files; never mount its parent.
+          controls="$RUNNER_TEMP/saved-prompt-controls"
+          create_host_dir "$RUNNER_TEMP" saved-prompt-controls
+          printf 'fixture:x:%s:%s:Fixture:%s:/bin/bash\n' "$(id -u)" "$(id -g)" "$root/home" | write_host_control "$controls" passwd
+          printf 'fixture:x:%s:\n' "$(id -g)" | write_host_control "$controls" group
+          printf '127.0.0.1 localhost\n' | write_host_control "$controls" hosts
+          printf 'hosts: files\npasswd: files\ngroup: files\n' | write_host_control "$controls" nsswitch.conf
+          printf 'hosts: files dns\npasswd: files\ngroup: files\n' | write_host_control "$controls" nsswitch-prep.conf
+          # Frozen public staging retains networking only in this phase.
+          write_host_control "$controls" stage-public.sh <<'SHCODE'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" != 0
+          test "$(node --version)" = v24.24.0
+          test ! -e .pnpmfile.cjs && test ! -e .pnpmfile.mjs
+          test "$(node -p 'require("./package.json").packageManager')" = "$PNPM_PIN"
+          test "$(node -p 'require("./package.json").devDependencies.playwright')" = 1.66.0
+          # No authenticated npm config, no package or project lifecycle scripts.
+          corepack prepare "$PNPM_PIN" --activate
+          corepack enable --install-directory "$PROOF_ROOT/bin" pnpm
+          export PATH="$PROOF_ROOT/bin:$PATH"
+          test "$(pnpm --version)" = 12.15.0
+          pnpm fetch --frozen-lockfile --ignore-scripts --store-dir "$PROOF_ROOT/store"
+          pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir "$PROOF_ROOT/store"
+          # Trusted frozen Playwright package downloads the pinned browser ONLY.
+          # Never invoke its sudo/--with-deps path. The hosted runner has installed
+          # native browser libraries; if any are absent, stop rather than relax.
+          test "$(node -p 'require("./node_modules/playwright/package.json").version')" = 1.66.0
+          node node_modules/playwright/cli.js install chromium
+          browser="$(node -p 'require("playwright").chromium.executablePath()')"
+          test -x "$browser"
+          libraries="$(ldd "$browser")"
+          if grep -q 'not found' <<< "$libraries"; then exit 1; fi
+          # Only this separately versioned native package needs an additional
+          # asset. Hash verified against official GitHub expanded release assets:
+          # https://github.com/matrix-org/matrix-rust-sdk-crypto-nodejs/releases/expanded_assets/v0.6.6
+          # Downloads occur here, never by arbitrary package lifecycle scripts.
+          curl -q --proto '=https' --proto-redir '=https' --location --fail --silent \
+            --max-time 120 --max-filesize 30000000 \
+            --output "$PROOF_ROOT/matrix-sdk-crypto.linux-x64-gnu.node" \
+            https://github.com/matrix-org/matrix-rust-sdk-crypto-nodejs/releases/download/v0.6.6/matrix-sdk-crypto.linux-x64-gnu.node
+          test "$(sha256sum "$PROOF_ROOT/matrix-sdk-crypto.linux-x64-gnu.node" | cut -d' ' -f1)" = aeb21029ac6bb29cd06493f67b19a5a75b3d0371a1ab452fe59f78249350f0f7
+          SHCODE
+          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group hosts nsswitch-prep.conf stage-public.sh
+          # The host apt package manager alone may provision Bubblewrap, from
+          # signed Ubuntu repositories above. No source/package manager sudo.
+          # Discard all prep stdout/stderr; no raw logs or workflow commands.
+          if ! bwrap --unshare-all --share-net --die-with-parent --new-session --clearenv --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+            --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/os-release /etc/os-release \
+            --ro-bind /etc/ssl/certs /etc/ssl/certs --ro-bind /etc/resolv.conf /etc/resolv.conf \
+            --ro-bind "$controls/passwd" /etc/passwd --ro-bind "$controls/group" /etc/group --ro-bind "$controls/hosts" /etc/hosts --ro-bind "$controls/nsswitch-prep.conf" /etc/nsswitch.conf \
+            --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --tmpfs /run --tmpfs /home --dir /root \
+            --ro-bind "$node_root" "$node_root" --bind "$source" "$source" --bind "$root" "$root" \
+            --ro-bind "$controls/stage-public.sh" /run/stage-public.sh \
+            --setenv PATH "$root/bin:$node_bin:/usr/bin:/bin" --setenv HOME "$root/home" --setenv USER fixture --setenv LOGNAME fixture \
+            --setenv XDG_CONFIG_HOME "$root/config" --setenv XDG_CACHE_HOME "$root/cache" --setenv COREPACK_HOME "$root/corepack" --setenv TMPDIR "$root/tmp" --setenv PNPM_CONFIG_STORE_DIR "$root/store" \
+            --setenv LANG C.UTF-8 --setenv CI 1 --setenv PLAYWRIGHT_BROWSERS_PATH "$root/browsers" \
+            --setenv PROOF_ROOT "$root" --setenv PNPM_PIN "$pin" \
+            --chdir "$source" -- /usr/bin/bash --noprofile --norc /run/stage-public.sh </dev/null >/dev/null 2>&1; then
+              echo 'Credential-free pinned dependency/browser/native prerequisite staging failed; refusing proof.' >&2
+              exit 1
+          fi
+          echo "Available disk KiB after staging: $(free_kib)"
+          test "$(free_kib)" -ge 5242880
+          # No downloads/installs outside the next loopback-only phase.
+      - name: Build shipped runtime and run proof without egress or credentials
+        timeout-minutes: 25
+        shell: bash
+        env:
+          PROOF_MODE: ${{ matrix.mode }}
+          EXPECTED_REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/saved-prompt-proof"
+          source="$GITHUB_WORKSPACE/source"
+          # Recompute the trusted hosted toolchain path. No host read of any
+          # staged file that could steer a bind, script, toolchain or credential path.
+          node_bin="$(dirname "$(command -v node)")"
+          node_root="$(dirname "$node_bin")"
+          test "$(node --version)" = v24.24.0
+          controls="$RUNNER_TEMP/saved-prompt-controls"
+          test "$(id -u)" != 0
+          test "$PROOF_MODE" = baseline || test "$PROOF_MODE" = patched
+          # Trusted host-only control directories; never take a host path or write
+          # target from the preceding sandbox's writable source/staging tree.
+          create_host_dir() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          base, name = sys.argv[1:]
+          assert os.path.isabs(base) and os.path.normpath(base) == base and "/" not in name and name not in ("", ".", "..")
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          fd = os.open("/", flags)
+          try:
+              for component in base.split("/")[1:]:
+                  nextfd = os.open(component, flags, dir_fd=fd)
+                  os.close(fd); fd = nextfd
+              os.mkdir(name, 0o700, dir_fd=fd)
+              child = os.open(name, flags, dir_fd=fd)
+              try:
+                  st = os.fstat(child)
+                  assert stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700
+              finally:
+                  os.close(child)
+          finally:
+              os.close(fd)
+          ' "$1" "$2"
+          }
+          write_host_control() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          path, name = sys.argv[1:]
+          assert os.path.isabs(path) and os.path.normpath(path) == path and "/" not in name and name not in ("", ".", "..")
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          fd = os.open("/", flags)
+          try:
+              for component in path.split("/")[1:]:
+                  nextfd = os.open(component, flags, dir_fd=fd)
+                  os.close(fd); fd = nextfd
+              parent = os.fstat(fd)
+              assert stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid() and parent.st_mode & 0o777 == 0o700
+              buf = sys.stdin.buffer.read(131073)
+              assert 0 < len(buf) <= 131072 and not sys.stdin.buffer.read(1)
+              child = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400, dir_fd=fd)
+              with os.fdopen(child, "wb") as output:
+                  output.write(buf)
+          finally:
+              os.close(fd)
+          ' "$1" "$2"
+          }
+          verify_host_inputs() {
+            env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -c '
+          import os, stat, sys
+          controls, source, root, node_root, *names = sys.argv[1:]
+          flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          def directory(path):
+              assert os.path.isabs(path) and os.path.normpath(path) == path
+              fd = os.open("/", flags)
+              try:
+                  for component in path.split("/")[1:]:
+                      nextfd = os.open(component, flags, dir_fd=fd)
+                      os.close(fd); fd = nextfd
+                  assert stat.S_ISDIR(os.fstat(fd).st_mode)
+                  return fd
+              except BaseException:
+                  os.close(fd); raise
+          # The only mutable mount roots are owned fresh source/stage dirs. Every
+          # parent gets a NOFOLLOW directory open, and trusted file binds are
+          # separate single-link read-only host controls.
+          for path in (source, root, node_root):
+              fd = directory(path); os.close(fd)
+          fd = directory(controls)
+          try:
+              st = os.fstat(fd)
+              assert st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700
+              for name in names:
+                  assert "/" not in name and name not in ("", ".", "..")
+                  child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+                  try:
+                      st = os.fstat(child)
+                      assert stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1 and st.st_mode & 0o777 == 0o400 and 0 < st.st_size <= 131072
+                  finally:
+                      os.close(child)
+          finally:
+              os.close(fd)
+          ' "$@"
+          }
+          # Host-only validation: this sibling root is NEVER bound into bwrap.
+          # Construct it afresh; the isolated process cannot replace parser/facts.
+          host="$RUNNER_TEMP/saved-prompt-host"
+          create_host_dir "$RUNNER_TEMP" saved-prompt-host
+          create_host_dir "$host" validated
+          write_host_control "$host" summarize.py <<'PYCODE'
+          import json, os, stat, sys
+          mode, host = sys.argv[1:]
+          expected = {"ordinary": (10676, "hold", 1, 0), "large": (600000, "hold", 1, 0),
+                      "missing": (10676, "not-found", 4, 3), "capped": (10676, "capped", 2, 1)}
+          facts = {}
+          preflights = 0
+          max_line, max_total, total = 16384, 8 * 1024 * 1024, 0
+          prefix = b"SAVED_PROMPT_PRIVATE_BASELINE " if mode == "baseline" else b"SAVED_PROMPT_PRIVATE_PROOF "
+          def require(ok):
+              if not ok:
+                  raise ValueError()
+          def unique(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result)
+                  result[key] = value
+              return result
+          def integer(value, low, high):
+              require(type(value) is int and low <= value <= high)
+              return value
+          def open_abs_dir(path):
+              require(os.path.isabs(path) and os.path.normpath(path) == path)
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+              fd = os.open("/", flags)
+              try:
+                  for component in path.split("/")[1:]:
+                      require(component not in ("", ".", ".."))
+                      nextfd = os.open(component, flags, dir_fd=fd)
+                      os.close(fd)
+                      fd = nextfd
+                  require(stat.S_ISDIR(os.fstat(fd).st_mode))
+                  return fd
+              except BaseException:
+                  os.close(fd)
+                  raise
+          try:
+              require(mode in ("baseline", "patched"))
+              # Bound memory and total untrusted input: never retain or echo raw lines.
+              while True:
+                  line = sys.stdin.buffer.readline(max_line + 1)
+                  if not line:
+                      break
+                  total += len(line)
+                  require(len(line) <= max_line and total <= max_total)
+                  line = line.strip()
+                  if line == b"Isolated loopback preflight passed":
+                      preflights += 1
+                      require(preflights == 1)
+                  if not line.startswith(prefix):
+                      continue
+                  require(preflights == 1)
+                  data = json.loads(line[len(prefix):], object_pairs_hook=unique,
+                                    parse_constant=lambda _value: (_ for _ in ()).throw(ValueError()))
+                  require(type(data) is dict)
+                  if mode == "baseline":
+                      require(set(data) == {"length", "copiedLength", "exactClipboard", "markerRendered", "matchesRealGatewayPreview"})
+                      require(integer(data["length"], 10676, 10676) == 10676)
+                      copied = integer(data["copiedLength"], 1, 10675)
+                      require(data["exactClipboard"] is False and data["markerRendered"] is False)
+                      require(data["matchesRealGatewayPreview"] is True and "ordinary" not in facts)
+                      facts["ordinary"] = {"length": 10676, "copiedLength": copied, "exactClipboard": False,
+                                           "markerRendered": False, "matchesRealGatewayPreview": True}
+                  else:
+                      label = data["label"]
+                      require(type(label) is str and label in expected and label not in facts)
+                      length, fault, reads, replies = expected[label]
+                      keys = {"label", "length", "previewLength", "fault", "requests", "realFaultReplies",
+                              "exactToolbarAndContextClipboard", "markerRendered"}
+                      if label in ("ordinary", "large"):
+                          keys.add("completeTextOnlyAttachmentCoverage")
+                      if label == "capped":
+                          keys.update(("automaticRemoteImageRequests", "remoteImageLinkPreserved"))
+                      require(set(data) == keys)
+                      require(integer(data["length"], length, length) == length)
+                      preview = integer(data["previewLength"], 1, length - 1)
+                      require(data["fault"] == fault)
+                      integer(data["requests"], reads, reads)
+                      integer(data["realFaultReplies"], replies, replies)
+                      require(data["exactToolbarAndContextClipboard"] is True and data["markerRendered"] is True)
+                      result = {"label": label, "length": length, "previewLength": preview, "fault": fault,
+                                "requests": reads, "realFaultReplies": replies,
+                                "exactToolbarAndContextClipboard": True, "markerRendered": True}
+                      if label in ("ordinary", "large"):
+                          require(data["completeTextOnlyAttachmentCoverage"] is True)
+                          result["completeTextOnlyAttachmentCoverage"] = True
+                      if label == "capped":
+                          integer(data["automaticRemoteImageRequests"], 0, 0)
+                          require(data["remoteImageLinkPreserved"] is True)
+                          result.update(automaticRemoteImageRequests=0, remoteImageLinkPreserved=True)
+                      facts[label] = result
+              require(preflights == 1 and set(facts) == ({"ordinary"} if mode == "baseline" else set(expected)))
+              fd = open_abs_dir(host)
+              try:
+                  filefd = os.open("parsed-facts.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+                  with os.fdopen(filefd, "w", encoding="utf-8") as file:
+                      json.dump({"mode": mode, "facts": facts}, file, indent=2)
+                      file.write("\n")
+              finally:
+                  os.close(fd)
+          except Exception:
+              # No exception detail, original line, or raw diagnostic is output.
+              sys.exit("Bounded real-Gateway proof facts rejected or incomplete")
+          PYCODE
+          write_host_control "$controls" run-isolated.sh <<'SHCODE'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" != 0
+          # Verify the boundary using only local addresses and a tiny synthetic HTTP response.
+          node --input-type=module <<'NODECODE'
+          import os from 'node:os';
+          import http from 'node:http';
+          const addresses = Object.values(os.networkInterfaces()).flat();
+          if (!addresses.some(a => a && a.address === '127.0.0.1' && a.internal) || addresses.some(a => a && !a.internal)) throw Error('network not loopback-only');
+          if (process.getuid() === 0 || Object.keys(process.env).some(k => /(^GITHUB_|^ACTIONS_|TOKEN|SECRET|API_KEY|PASSWORD|AUTHORIZATION)/i.test(k))) throw Error('unexpected credentials or privilege');
+          const server = http.createServer((_req, res) => res.end('synthetic'));
+          await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+          try { const text = await (await fetch('http://127.0.0.1:' + server.address().port)).text(); if (text !== 'synthetic') throw Error('loopback probe failed'); } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+          console.log('Isolated loopback preflight passed');
+          NODECODE
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test "$(pnpm --version)" = 12.15.0
+          # Only frozen, staged dependencies. Lifecycle scripts and runtime build
+          # now run with no egress; any missing download is a blocker, not a retry online.
+          # Matrix's published native binary and version receipt are validated before
+          # pending lifecycle scripts, preventing its downloader from accessing GitHub.
+          matrix_dir='node_modules/.pnpm/@matrix-org+matrix-sdk-crypto-nodejs@0.6.6_supports-color@10.2.2/node_modules/@matrix-org/matrix-sdk-crypto-nodejs'
+          matrix_name='matrix-sdk-crypto.linux-x64-gnu.node'
+          test "$(node -p 'require("./" + process.argv[1] + "/package.json").version' "$matrix_dir")" = 0.6.6
+          test -f "$matrix_dir/download-lib.js"
+          test "$(sha256sum "$PROOF_ROOT/$matrix_name" | cut -d' ' -f1)" = aeb21029ac6bb29cd06493f67b19a5a75b3d0371a1ab452fe59f78249350f0f7
+          install -m 0644 "$PROOF_ROOT/$matrix_name" "$matrix_dir/$matrix_name"
+          printf '0.6.6' > "$matrix_dir/$matrix_name.version"
+          # Rebuild pending allowed lifecycle scripts in place first. A missing
+          # optional binary or any other requested download blocks the proof.
+          pnpm rebuild --pending --store-dir "$PROOF_ROOT/store" >/dev/null 2>&1 || { echo 'Offline pending lifecycle blocked'; exit 1; }
+          pnpm install --offline --frozen-lockfile --store-dir "$PROOF_ROOT/store" >/dev/null 2>&1 || { echo 'Offline lifecycle install blocked'; exit 1; }
+          test "$(sha256sum "$matrix_dir/$matrix_name" | cut -d' ' -f1)" = aeb21029ac6bb29cd06493f67b19a5a75b3d0371a1ab452fe59f78249350f0f7
+          test "$(cat "$matrix_dir/$matrix_name.version")" = 0.6.6
+          pnpm build:runtime >/dev/null 2>&1 || { echo 'Production runtime build blocked'; exit 1; }
+          test -s dist/index.js
+          test -s dist/control-ui/index.html
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          git diff --check
+          test "$(git diff --name-only)" = ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts
+          # Exact real browser (not the system Chromium fallback).
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
+          test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
+          if [[ "$PROOF_MODE" == baseline ]]; then
+            export OPENCLAW_PRIVATE_SAVED_BASELINE=1
+            filter='saved prompt proof: send, fresh Chromium reload and exact Copy'
+          else
+            filter='saved prompt proof'
+          fi
+          # Untrusted stdout/stderr is forwarded only to the host's bounded validator.
+          node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner --maxWorkers=1 --project ui-e2e-serial-standalone ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts -t "$filter"
+          SHCODE
+          verify_host_inputs "$controls" "$source" "$root" "$node_root" passwd group hosts nsswitch.conf run-isolated.sh
+          verify_host_inputs "$host" "$source" "$root" "$node_root" summarize.py
+          # Bubblewrap creates a new mount, PID and network namespace, exposing only
+          # OS libraries, pinned toolchain and our owned checkout/staging directories.
+          # It executes as the non-root hosted runner. No sudo or capability fallback.
+          if ! bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
+            --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/os-release /etc/os-release \
+            --ro-bind "$controls/passwd" /etc/passwd --ro-bind "$controls/group" /etc/group --ro-bind "$controls/hosts" /etc/hosts --ro-bind "$controls/nsswitch.conf" /etc/nsswitch.conf \
+            --proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --tmpfs /run --tmpfs /home --dir /root \
+            --ro-bind "$node_root" "$node_root" --bind "$source" "$source" --bind "$root" "$root" \
+            --ro-bind "$controls/run-isolated.sh" /run/run-isolated.sh \
+            --setenv PATH "$root/bin:$node_bin:/usr/bin:/bin" --setenv HOME "$root/home" --setenv USER fixture --setenv LOGNAME fixture \
+            --setenv XDG_CONFIG_HOME "$root/config" --setenv XDG_CACHE_HOME "$root/cache" --setenv COREPACK_HOME "$root/corepack" --setenv TMPDIR "$root/tmp" --setenv PNPM_CONFIG_STORE_DIR "$root/store" \
+            --setenv LANG C.UTF-8 --setenv CI 1 --setenv NO_PROXY 127.0.0.1,localhost,::1 --setenv PLAYWRIGHT_BROWSERS_PATH "$root/browsers" \
+            --setenv OPENCLAW_UI_E2E_ARTIFACT_DIR "$root/raw-media" --setenv OPENCLAW_UI_E2E_DIAGNOSTIC_DIR "$root/tmp/private-diagnostics" \
+            --setenv PROOF_ROOT "$root" --setenv PROOF_MODE "$PROOF_MODE" --setenv EXPECTED_REVISION "$EXPECTED_REVISION" \
+            --chdir "$source" -- /usr/bin/bash --noprofile --norc /run/run-isolated.sh </dev/null 2>&1 | \
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I "$host/summarize.py" "$PROOF_MODE" "$host"; then
+              echo 'Real-Gateway proof blocked or failed; no diagnostic or raw output published.' >&2
+              exit 1
+          fi
+          # Host-only collector: no mount can alter it or its output. Reject every
+          # unexpected raw-media path; no symlink, device, hardlink or nested path.
+          # Validate/recompress PNG pixel payloads and strip all ancillary data.
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I - "$root" "$host" "$PROOF_MODE" "$EXPECTED_REVISION" <<'PYCODE'
+          import hashlib, json, os, re, stat, struct, sys, zlib
+          root, host, mode, revision = sys.argv[1:]
+          expected_revisions = {"baseline": "c51dbd7773769f19379163d8b75b529cb357a611",
+                                "patched": "9df78f50cbf9a3e2e3b53655d6acf02d29b5ec6f"}
+          expected_groups = [{"ordinary-before.png"}] if mode == "baseline" else [
+              {"ordinary-after.png"}, {"missing-after.png", "missing-retry.png"},
+              {"capped-after.png", "capped-retry.png"}]
+          allowed = set().union(*expected_groups)
+          prefix = r"saved-prompt-proof-through-the-shipped-control-ui-and-a-real-gateway-[A-Za-z0-9]{6}"
+          dirflags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+          sig = b"\x89PNG\r\n\x1a\n"
+          def require(ok):
+              if not ok:
+                  raise ValueError()
+          def open_abs_dir(path):
+              require(os.path.isabs(path) and os.path.normpath(path) == path)
+              fd = os.open("/", dirflags)
+              try:
+                  for component in path.split("/")[1:]:
+                      require(component not in ("", ".", ".."))
+                      nextfd = os.open(component, dirflags, dir_fd=fd)
+                      os.close(fd)
+                      fd = nextfd
+                  require(stat.S_ISDIR(os.fstat(fd).st_mode))
+                  return fd
+              except BaseException:
+                  os.close(fd)
+                  raise
+          def read_regular(fd, name, cap):
+              require("/" not in name and name not in ("", ".", ".."))
+              flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+              f = os.open(name, flags, dir_fd=fd)
+              try:
+                  st = os.fstat(f)
+                  require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= cap)
+                  data = bytearray()
+                  while len(data) <= cap:
+                      part = os.read(f, min(65536, cap + 1 - len(data)))
+                      if not part:
+                          break
+                      data.extend(part)
+                  require(len(data) == st.st_size and len(data) <= cap)
+                  return bytes(data)
+              finally:
+                  os.close(f)
+          def write_new(fd, name, data):
+              require("/" not in name and name not in ("", ".", ".."))
+              f = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+              with os.fdopen(f, "wb") as out:
+                  out.write(data)
+          def chunk(kind, data):
+              return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+          def sanitize_png(raw):
+              require(raw.startswith(sig))
+              offset = len(sig); header = None; idat = bytearray(); ended = False; stream_ended = False
+              while offset + 12 <= len(raw):
+                  size = struct.unpack_from(">I", raw, offset)[0]
+                  end = offset + size + 12
+                  require(end <= len(raw))
+                  kind, payload = raw[offset + 4:offset + 8], raw[offset + 8:end - 4]
+                  require(re.fullmatch(rb"[A-Za-z]{4}", kind) is not None)
+                  require(zlib.crc32(kind + payload) & 0xffffffff == struct.unpack_from(">I", raw, end - 4)[0])
+                  if header is None:
+                      require(kind == b"IHDR" and size == 13)
+                      header = payload
+                      width, height, depth, color, compression, filt, interlace = struct.unpack(">IIBBBBB", header)
+                      require(0 < width <= 1280 and 0 < height <= 900 and depth == 8 and color in (2, 6))
+                      require(compression == filt == interlace == 0)
+                  elif kind == b"IDAT":
+                      require(not stream_ended)
+                      idat.extend(payload)
+                  elif kind == b"IEND":
+                      require(size == 0 and idat)
+                      ended = True
+                      offset = end
+                      break
+                  else:
+                      require(kind[0] & 32 and kind not in (b"acTL", b"fcTL", b"fdAT", b"tRNS"))
+                      if idat:
+                          stream_ended = True
+                  offset = end
+              require(ended and offset == len(raw) and header is not None)
+              channels = 3 if color == 2 else 4
+              stride = width * channels + 1
+              expected = stride * height
+              decoder = zlib.decompressobj()
+              pixels = decoder.decompress(bytes(idat), expected + 1)
+              require(len(pixels) == expected and decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail)
+              # Check actual scanline filters; recompress only the bounded image
+              # stream. Ancillary chunks and trailing opaque payloads never leave.
+              require(all(pixels[row * stride] <= 4 for row in range(height)))
+              clean = sig + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b"")
+              return clean, [width, height]
+          try:
+              require(expected_revisions.get(mode) == revision)
+              hostfd = open_abs_dir(host)
+              safefd = open_abs_dir(host + "/validated")
+              rawfd = open_abs_dir(root + "/raw-media")  # every parent is opened NOFOLLOW
+              require(not os.listdir(safefd))
+              parsed = json.loads(read_regular(hostfd, "parsed-facts.json", 16384))
+              require(set(parsed) == {"mode", "facts"} and parsed["mode"] == mode)
+              require(set(parsed["facts"]) == ({"ordinary"} if mode == "baseline" else {"ordinary", "large", "missing", "capped"}))
+              folders = os.listdir(rawfd)
+              require(len(folders) == len(expected_groups))
+              seen, media = set(), []
+              remaining = list(expected_groups)
+              for folder in folders:
+                  require(re.fullmatch(prefix, folder) is not None)
+                  folderfd = os.open(folder, dirflags, dir_fd=rawfd)
+                  try:
+                      require(stat.S_ISDIR(os.fstat(folderfd).st_mode))
+                      names = set(os.listdir(folderfd))
+                      require(names in remaining)
+                      remaining.remove(names)
+                      for name in sorted(names):
+                          require(name in allowed and name not in seen)
+                          clean, dimensions = sanitize_png(read_regular(folderfd, name, 5 * 1024 * 1024))
+                          write_new(safefd, name, clean)
+                          seen.add(name)
+                          media.append({"name": name, "sha256": hashlib.sha256(clean).hexdigest(), "dimensions": dimensions})
+                  finally:
+                      os.close(folderfd)
+              require(not remaining and seen == allowed)
+              result = {"sourceRevision": revision, "fixture": "v4", "isolatedRealGateway": True,
+                        "localScriptedModel": True, "testedBrowser": "Playwright 1.66.0 Chromium",
+                        "network": "loopback only", "proof": parsed, "screenshots": sorted(media, key=lambda m: m["name"]),
+                        "mediaScope": "ordinary and retry screenshots only; large and delayed loading validated by facts, not screenshots"}
+              write_new(safefd, "facts.json", (json.dumps(result, indent=2) + "\n").encode())
+              require(set(os.listdir(safefd)) == {"facts.json", *allowed})
+              for name in os.listdir(safefd):
+                  st = os.stat(name, dir_fd=safefd, follow_symlinks=False)
+                  require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
+              print("Validated synthetic proof cases and screenshot count:", len(parsed["facts"]), len(media))
+          except Exception:
+              sys.exit("Host artifact validation rejected incomplete or unexpected synthetic output")
+          finally:
+              for descriptor in (locals().get("rawfd"), locals().get("safefd"), locals().get("hostfd")):
+                  if descriptor is not None:
+                      os.close(descriptor)
+          PYCODE
+      - name: Upload only validated synthetic facts and clean screenshots
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, exact upstream pin
+        with:
+          name: openclaw-232628-${{ matrix.mode }}-synthetic-proof
+          path: ${{ runner.temp }}/saved-prompt-host/validated/
+          if-no-files-found: error
+          retention-days: 1
