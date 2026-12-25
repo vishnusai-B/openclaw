@@ -224,7 +224,13 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     current?: () => boolean | { pendingChildren: NativePendingChild[] };
   } = {};
   const takeRecording = resolveCodexRecordingReader(params.hostCapabilities);
+  const localRecordingWorkspace =
+    !connection.appServer.remoteWorkspaceRoot || sandbox?.enabled === true;
+  if (takeRecording) {
+    takeRecording.enabled = localRecordingWorkspace;
+  }
   const commonToolParams = {
+    localRecordingWorkspace,
     nativeExecutionPolicy: runtime.nativeExecutionPolicy,
     nodeExecAvailability: {},
     params: dynamicToolParams,
@@ -627,7 +633,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     }
     const toolBridge = createCodexDynamicToolBridge({
-      readAudio: takeRecording ? createReadAudioStore(takeRecording) : undefined,
+      readAudio: takeRecording?.enabled ? createReadAudioStore(takeRecording) : undefined,
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,

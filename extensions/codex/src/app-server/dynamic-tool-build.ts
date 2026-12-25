@@ -92,6 +92,7 @@ type DynamicToolBuildParams = {
   resolvedWorkspace: string;
   effectiveWorkspace: string;
   effectiveCwd?: string;
+  localRecordingWorkspace?: boolean;
   sandboxSessionKey: string;
   sandbox: OpenClawSandboxContext;
   sessionPermissionPolicy?: CodexEffectiveSessionPermissionPolicy;
@@ -324,7 +325,10 @@ export async function buildDynamicTools(
     const registerRecordingRead =
       (input.ignoreRuntimePlan || disabledNativeSurface) &&
       params.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
-    if (registerRecordingRead || resolveCodexRecordingReader(params.hostCapabilities)) {
+    if (
+      input.localRecordingWorkspace !== false &&
+      (registerRecordingRead || resolveCodexRecordingReader(params.hostCapabilities))
+    ) {
       const read = readableAllTools.find((tool) => tool.name === "read");
       if (read) {
         read.catalogMode = "direct-only";

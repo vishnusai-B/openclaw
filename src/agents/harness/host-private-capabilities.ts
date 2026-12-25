@@ -621,12 +621,13 @@ type RecordingClip = Parameters<
 >[0];
 const recordingReaders = new WeakMap<
   AgentHarnessHostCapabilities,
-  { remaining: number; take: (marker: object) => RecordingClip | undefined }
+  { enabled: boolean; remaining: number; take: (marker: object) => RecordingClip | undefined }
 >();
 
 export function createHarnessRecordingReader(assertActive: () => void) {
   const clips = new WeakMap<object, RecordingClip>();
   const reader = {
+    enabled: true,
     remaining: MAX_AUDIO_BYTES,
     take(marker: object) {
       assertActive();
@@ -655,7 +656,10 @@ export function createHarnessRecordingReader(assertActive: () => void) {
     return marker;
   };
   return {
-    capture: Object.assign(capture, { remainingBytes: () => reader.remaining }),
+    capture: Object.assign(capture, {
+      available: () => reader.enabled,
+      remainingBytes: () => reader.remaining,
+    }),
     bind(host: AgentHarnessHostCapabilities) {
       recordingReaders.set(host, reader);
     },

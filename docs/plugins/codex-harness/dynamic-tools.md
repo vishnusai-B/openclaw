@@ -22,7 +22,7 @@ By default (`codexDynamicToolsLoading: "searchable"`), Codex finds most OpenClaw
 | `read`                                                                                                                                                                 | With Labs **Audio recordings**: direct unless excluded. Only audio-capable turns can hear [local recordings](/tools#listen-to-a-local-recording). |
 | `write`, `edit`, `apply_patch`, `exec`, `process`, `update_plan`, `tool_call`, `dispatch_action`, `tool_describe`, `tool_search`                                       | Not offered; Codex has its own                                                                                                                    |
 
-Direct-only tools, including the Labs reader, use `openclaw_direct` except with Responses OAuth, where they appear as top-level functions.
+Direct-only tools, including the Labs reader, use `openclaw_direct` except with Responses OAuth, where they appear as top-level functions. With [split storage](/nodes/file-transfers#split-storage-setup), the Labs reader does not open a same-named Gateway recording for a remote workspace path.
 
 OpenClaw loads every tool directly when the native tools are disabled, on a remote app-server, and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
 

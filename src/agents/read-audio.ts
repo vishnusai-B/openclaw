@@ -10,6 +10,7 @@ import { applyPluginTextReplacements } from "./plugin-text-transforms.js";
 import type { ReadToolOptions } from "./sessions/tools/read.js";
 
 type Clip = Parameters<NonNullable<ReadToolOptions["onReadAudio"]>>[0];
+type StoredClip = Omit<Clip, "data"> & { data: Buffer | string };
 type Marker = {
   text: string;
   projected?: boolean;
@@ -19,7 +20,7 @@ type Marker = {
 const attempts = new WeakMap<
   AbortSignal,
   {
-    clips: WeakMap<Marker, Clip | null>;
+    clips: WeakMap<Marker, StoredClip | null>;
     reservation: { remaining: number };
     spent: number;
     active: boolean;
@@ -53,7 +54,7 @@ export function createReadAudioReceiver(
     return undefined;
   }
   const attempt = attempts.get(owner) ?? {
-    clips: new WeakMap<Marker, Clip | null>(),
+    clips: new WeakMap<Marker, StoredClip | null>(),
     reservation: { remaining: MAX_AUDIO_BYTES },
     spent: 0,
     active: supportsAudio === true,
@@ -74,7 +75,7 @@ export function createReadAudioReceiver(
     };
     const marker = { text: block.text, reservation: attempt.reservation, bytes: clip.data.length };
     markers.set(block, marker);
-    attempt.clips.set(marker, clip);
+    attempt.clips.set(marker, { ...clip });
     return block;
   };
   return Object.assign(capture, {
@@ -115,7 +116,7 @@ export function projectReadAudio(
           continue;
         }
         owner.throwIfAborted();
-        if (!clip || clip.data.length > budget.remaining) {
+        if (!clip || marker.bytes > budget.remaining) {
           attempt.clips.set(marker, null);
           content.push({
             type: "text",
@@ -123,17 +124,20 @@ export function projectReadAudio(
           });
           continue;
         }
-        const bytes = clip.data.length;
+        const bytes = marker.bytes;
         budget.remaining -= bytes;
         const first = !marker.projected;
         if (first) {
           marker.projected = true;
           attempt.spent += bytes;
         }
+        if (typeof clip.data !== "string") {
+          clip.data = clip.data.toString("base64");
+        }
         const audio: AudioContent = {
           type: "audio",
           mimeType: clip.mimeType,
-          data: clip.data.toString("base64"),
+          data: clip.data,
         };
         providerAudioOmissions.set(audio, () => {
           if (attempt.clips.get(marker)) {

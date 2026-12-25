@@ -588,6 +588,7 @@ it.each([
   "resume-text-only",
   "resume-approved",
   "read-approved",
+  "read-remote-workspace",
   "read-native-approved",
   "read-native-switched",
   "read-catalog-other",
@@ -644,6 +645,7 @@ it.each([
     params.sandbox = createSandboxContext({});
   }
   const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
+  const remoteRead = scenario === "read-remote-workspace";
   const nativeLogin = scenario.startsWith("read-native-");
   const localRead = scenario.startsWith("read-") || scenario === "ultrafast-read";
   const textOnly = scenario.endsWith("text-only");
@@ -851,11 +853,13 @@ it.each([
     };
   }
   const run = runCodexAppServerAttempt(params, {
-    pluginConfig: nativeLogin
-      ? { appServer: { homeScope: "user" } }
-      : scenario.endsWith("owned-key") || scenario.startsWith("read-owned-")
-        ? {}
-        : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+    pluginConfig: remoteRead
+      ? { appServer: { transport: "stdio", remoteWorkspaceRoot: "/remote-only" } }
+      : nativeLogin
+        ? { appServer: { homeScope: "user" } }
+        : scenario.endsWith("owned-key") || scenario.startsWith("read-owned-")
+          ? {}
+          : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
   });
   await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
   const turns = harness.requests.filter(({ method }) => method === "turn/start");
@@ -893,7 +897,7 @@ it.each([
       id: "read",
       method: "item/tool/call",
       params: createDynamicToolCall("read", {
-        path: deliversAudio ? file.replace("’", "'") : file,
+        path: remoteRead ? path.basename(file) : deliversAudio ? file.replace("’", "'") : file,
       }),
     });
     if (scenario === "read-frame-limit") {
@@ -902,7 +906,7 @@ it.each([
       );
     }
     expect(reply).toEqual({
-      success: true,
+      success: !remoteRead,
       contentItems: deliversAudio
         ? [
             { type: "inputText", text: expect.stringContaining("d’accord.wav") },
@@ -912,11 +916,13 @@ it.each([
             {
               type: "inputText",
               text: expect.stringContaining(
-                scenario.endsWith("switched")
-                  ? "Check your Codex account"
-                  : scenario === "ultrafast-read" || scenario.endsWith("-catalog-approved")
-                    ? "Choose a model that accepts audio"
-                    : "Audio omitted",
+                remoteRead
+                  ? "read"
+                  : scenario.endsWith("switched")
+                    ? "Check your Codex account"
+                    : scenario === "ultrafast-read" || scenario.endsWith("-catalog-approved")
+                      ? "Choose a model that accepts audio"
+                      : "Audio omitted",
               ),
             },
           ],
