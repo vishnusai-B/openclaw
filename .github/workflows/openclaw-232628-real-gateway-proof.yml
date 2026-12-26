@@ -1,5 +1,5 @@
-# UNRUN stage-diagnostic candidate; same proof branch, one exact predecessor.
-name: OpenClaw 232628 isolated Gateway proof with stage diagnostics
+# UNRUN runtime-build diagnostics; one exact predecessor, same source and proof.
+name: OpenClaw 232628 isolated Gateway proof with runtime-build diagnostics
 on:
   push:
     branches: [proof/openclaw-232628-real-gateway]
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   proof:
-    if: github.repository == 'vishnusai-B/openclaw' && github.ref == 'refs/heads/proof/openclaw-232628-real-gateway' && github.event_name == 'push' && github.event.created == false && github.event.before == 'b1fdddab168d316665286de7e266b4b7e0eb2d5b' && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
+    if: github.repository == 'vishnusai-B/openclaw' && github.ref == 'refs/heads/proof/openclaw-232628-real-gateway' && github.event_name == 'push' && github.event.created == false && github.event.before == '782fe597061ace5b5144e756d599c47c6227fab2' && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -63,7 +63,7 @@ jobs:
           test "$(git -C "$source" rev-parse HEAD)" = "$EXPECTED_REVISION"
           expected_tree="$(printf '%s\n' '.github/workflows/openclaw-232628-real-gateway-proof.yml' 'openclaw-private-real-gateway-proof-f98268b8-v4.patch')"
           test "$(git -C "$GITHUB_WORKSPACE/proof-input" ls-tree -r --name-only HEAD)" = "$expected_tree"
-          test "$(git -C "$GITHUB_WORKSPACE/proof-input" rev-parse HEAD^)" = b1fdddab168d316665286de7e266b4b7e0eb2d5b
+          test "$(git -C "$GITHUB_WORKSPACE/proof-input" rev-parse HEAD^)" = 782fe597061ace5b5144e756d599c47c6227fab2
           test "$(sha256sum "$fixture" | cut -d' ' -f1)" = 4d599fe070e7520ae0a34879b2ccb522ae0f5993560d013366372eab3a07a97a
           cd "$source"
           test "$(sha256sum ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts | cut -d' ' -f1)" = 403ddd0d4f688e89694cb40c544962a16fd14bf7d2e6f6073d25c3ef2063cbe2
@@ -539,6 +539,34 @@ jobs:
           test "$(sha256sum "$matrix_dir/$matrix_name" | cut -d' ' -f1)" = aeb21029ac6bb29cd06493f67b19a5a75b3d0371a1ab452fe59f78249350f0f7
           test "$(cat "$matrix_dir/$matrix_name.version")" = 0.6.6
               ;;
+            # Read-only source checks, not substitutes for the real build.
+            RUNTIME_IMPORT)
+              pnpm exec node --import ./scripts/tsx.mjs --input-type=module -e 'await import("./scripts/build-all.mts")'
+              ;;
+            RUNTIME_HEAP_ADMISSION)
+              pnpm exec node --import ./scripts/tsx.mjs scripts/lib/tsdown-memory-admission.mts
+              ;;
+            RUNTIME_UI_DEPS)
+              pnpm exec node -e 'const d=require("node:module").createRequire(require("node:path").resolve("ui/package.json"));d.resolve("vite");d.resolve("dompurify")'
+              ;;
+            RUNTIME_SCRIPT_ASSETS_CHECK)
+              pnpm exec node --import ./scripts/tsx.mjs scripts/generate-runtime-script-assets.mjs --check
+              ;;
+            OBS_NATIVE_CODEGEN_STAMPS)
+              test -f 'apps/shared/OpenClawKit/.build/protocol/.cache/native-protocol.sha256' && test -s 'apps/shared/OpenClawKit/.build/protocol/.cache/native-protocol.sha256' && test -f 'apps/android/app/build/generated/openclaw-protocol/.cache/native-protocol.sha256' && test -s 'apps/android/app/build/generated/openclaw-protocol/.cache/native-protocol.sha256' || exit 80
+              ;;
+            OBS_PROTOCOL_VALIDATOR_STAMPS)
+              test -f '.artifacts/protocol-validators/gateway.sha256' && test -s '.artifacts/protocol-validators/gateway.sha256' && test -f '.artifacts/protocol-validators/ui.sha256' && test -s '.artifacts/protocol-validators/ui.sha256' || exit 80
+              ;;
+            OBS_RUNTIME_ENTRY)
+              test -f 'dist/index.js' && test -s 'dist/index.js' || exit 80
+              ;;
+            OBS_CONTROL_UI_ENTRY)
+              test -f 'dist/control-ui/index.html' && test -s 'dist/control-ui/index.html' || exit 80
+              ;;
+            OBS_BUILD_METADATA)
+              test -f 'dist/build-info.json' && test -s 'dist/build-info.json' && test -f 'dist/cli-startup-metadata.json' && test -s 'dist/cli-startup-metadata.json' || exit 80
+              ;;
             RUNTIME_BUILD)
           pnpm build:runtime >/dev/null 2>&1 || { echo 'Production runtime build blocked'; exit 1; }
               ;;
@@ -582,7 +610,7 @@ jobs:
           run_offline_stage() {
             local stage="$1"
             case "$stage" in
-              OFFLINE_PREFLIGHT|NATIVE_STAGE|LIFECYCLE_REBUILD|LIFECYCLE_INSTALL|NATIVE_RECEIPT|RUNTIME_BUILD|ASSETS_AND_CHECKOUT|BROWSER_AND_FACTS) ;;
+              OFFLINE_PREFLIGHT|NATIVE_STAGE|LIFECYCLE_REBUILD|LIFECYCLE_INSTALL|NATIVE_RECEIPT|RUNTIME_BUILD|ASSETS_AND_CHECKOUT|BROWSER_AND_FACTS|RUNTIME_IMPORT|RUNTIME_HEAP_ADMISSION|RUNTIME_UI_DEPS|RUNTIME_SCRIPT_ASSETS_CHECK|OBS_NATIVE_CODEGEN_STAMPS|OBS_PROTOCOL_VALIDATOR_STAMPS|OBS_RUNTIME_ENTRY|OBS_CONTROL_UI_ENTRY|OBS_BUILD_METADATA) ;;
               *) return 2 ;;
             esac
             # Revalidate writable mount roots and nonwritable host inputs between phases.
@@ -608,11 +636,31 @@ jobs:
           }
           # Status is from a host-selected Docker invocation, never parsed from its log.
           # A failed phase can include container startup or its repeated boundary checks.
-          for stage in OFFLINE_PREFLIGHT NATIVE_STAGE LIFECYCLE_REBUILD LIFECYCLE_INSTALL NATIVE_RECEIPT RUNTIME_BUILD ASSETS_AND_CHECKOUT; do
+          # Each probe is a fixed host-selected container call; never read a generated
+          # artifact on the host. Fixed allowlisted presence checks are not build proof:
+          # hooks may already have produced outputs or left partial files before failure.
+          observe_runtime_outputs() {
+            local point="$1" mark rc
+            case "$point" in BEFORE|AFTER) ;; *) return 2 ;; esac
+            for mark in OBS_NATIVE_CODEGEN_STAMPS OBS_PROTOCOL_VALIDATOR_STAMPS OBS_RUNTIME_ENTRY OBS_CONTROL_UI_ENTRY OBS_BUILD_METADATA; do
+              if run_offline_stage "$mark" >/dev/null 2>&1; then
+                printf 'Build observation %s %s: present\n' "$point" "$mark"
+              else
+                rc=$?
+                case "$rc" in
+                  80) printf 'Build observation %s %s: absent or empty\n' "$point" "$mark" ;;
+                  *) printf 'Build observation %s %s: unavailable\n' "$point" "$mark"; return 1 ;;
+                esac
+              fi
+            done
+          }
+          for stage in OFFLINE_PREFLIGHT NATIVE_STAGE LIFECYCLE_REBUILD LIFECYCLE_INSTALL NATIVE_RECEIPT RUNTIME_IMPORT RUNTIME_HEAP_ADMISSION RUNTIME_UI_DEPS RUNTIME_SCRIPT_ASSETS_CHECK RUNTIME_BUILD ASSETS_AND_CHECKOUT; do
+            if [[ "$stage" == RUNTIME_BUILD ]]; then observe_runtime_outputs BEFORE; fi
             if run_offline_stage "$stage" >/dev/null 2>&1; then
               printf 'Isolated phase completed: %s\n' "$stage"
             else
               printf 'Isolated phase failed or could not start: %s\n' "$stage" >&2
+              if [[ "$stage" == RUNTIME_BUILD ]]; then observe_runtime_outputs AFTER || :; fi
               exit 1
             fi
           done
